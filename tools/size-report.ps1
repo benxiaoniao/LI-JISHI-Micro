@@ -16,7 +16,7 @@ param(
     [string]$Elf = "build\stm32\jishim.elf",
     [string]$Bin = "build\stm32\jishim.bin",
     [string]$Map = "build\stm32\jishim.map",
-    [string]$Ld = "firmware\stm32f103\stm32f103c8.ld",
+    [string]$Ld = "boards\f103\stm32f103c8.ld",
     [string]$Baseline = "tools\size-baseline.json",
     [string]$OutJson = "build\stm32\size-report.json",
     [string]$Label = "",
@@ -33,7 +33,7 @@ function Get-ModuleGroup([string]$name) {
     if ($name -match '/jm_blob\.c$') { return "内嵌字节码" }
     if ($name -match '/jmk(_port_cm3)?\.(c|s)$') { return "内核 JMK" }
     if ($name -match '/startup_') { return "启动文件" }
-    if ($name -match '^firmware/') { return "固件与板级" }
+    if ($name -match '^boards/(f103|gd32f407)/') { return "固件与板级" }
     return "其他/编译器辅助"
 }
 

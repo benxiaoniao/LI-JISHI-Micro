@@ -34,9 +34,9 @@ EXTI 边沿
 
 代码位置：
 
-- `firmware/stm32f103/stm32f103_port.c` 的 `exti_serve` / `EXTI_IRQHandler`；
-- `firmware/stm32f103/f103_native.c` 的 `irq_post_from_isr`；
-- `firmware/stm32f103/jmk.c` 的 `jmk_queue_send_from_isr`；
+- `boards/f103/stm32f103_port.c` 的 `exti_serve` / `EXTI_IRQHandler`；
+- `boards/f103/f103_native.c` 的 `irq_post_from_isr`；
+- `boards/common/jmk.c` 的 `jmk_queue_send_from_isr`；
 - `runtime/src/jm_native.c` 的 `jm_native_call`。
 
 延迟组成：ISR 入口 + `crit_enter` + 队列写入 + 可能的 `ready_push`/`PENDSVSET` + ISR 退出 + PendSV 切换 + 任务恢复 + `.jsh` 队列接收 + native 分派。**端到端 ISR 延迟未实测**（没有逻辑分析仪/示波器）；唯一可引用的实测是 PendSV 切换体 193 周期（不含硬件异常帧），见 [调度模型.md](调度模型.md) §4.1。
@@ -318,7 +318,7 @@ static void isr_action(void)
 | `runtime/include/jm_native.h` | 版本、`JM_NATIVE_ISR_SAFE`、两个新 API、返回码 | 是 |
 | `runtime/src/jm_native.c` | flags 校验、`jm_native_isr_resolve/call` | 否（普通分派不变） |
 | `runtime/include/jm_native_table.h` | 由 `--emit-native-header` 重新生成 | 生成物 |
-| `firmware/stm32f103/f103_native.c` | 给允许项加 `isr_safe`；GPIO fast path；ISR 样例 | 是（表 flags） |
+| `boards/f103/f103_native.c` | 给允许项加 `isr_safe`；GPIO fast path；ISR 样例 | 是（表 flags） |
 | `runtime/port/host/jm_host_native.c` | 同一份宏；fast path 的主机替身 | 是（表 flags） |
 | `compiler/src/pack_manifest.rs` | `原生ABI` 缺省 2 | 是（旧包缺省=1 会被 E129） |
 | `compiler/src/pack.rs` | E129 文案写清「v2 要求，请重打」 | 是 |

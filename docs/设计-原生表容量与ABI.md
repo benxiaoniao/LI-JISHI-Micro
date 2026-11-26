@@ -20,7 +20,7 @@
 |---|---|---|
 | 原生模块（`导入` 后面的名字） | 7：引脚、ADC、定时器、队列、信号量、外部中断、总线 | `compiler/src/native_spec.rs` `MODULES` |
 | 表项总数 | 29（JM8 收尾加 `队列销毁`；I2C 落地后 28；PWM 落地后 24；此前 21） | 同上，`NativeEntrySpec` 条目 5+2+6+5+3+4+4 |
-| 板级登记的表 | 7 | `firmware/stm32f103/f103_native.c` 里 7 次 `jm_native_register` |
+| 板级登记的表 | 7 | `boards/f103/f103_native.c` 里 7 次 `jm_native_register` |
 | 主机端口登记的表 | 6（无引脚） | `runtime/port/host/jm_host_native.c` 里 6 次 `jm_native_register` |
 | 运行期表数上限 | 8 | `runtime/src/jm_native.c:9` |
 | 运行期表项上限 | 64 | `runtime/src/jm_native.c:10` |
@@ -116,7 +116,7 @@
 | `compiler/src/pack_manifest.rs` | `砾包.toml` 的 `原生ABI`，缺省取编译器常量 | **是**（旧包缺省=1） | 没有 semver 区间，只有精确相等 |
 | `compiler/src/pack.rs` | `check_native`（编译期 E129） | **是** | 旧包在 v2 编译器下直接编译失败 |
 | `.砾/锁.toml` | **无 abi 字段**（`name/version/source/hash`） | 否 | 不需要迁移；顺便修正文档 183 行 |
-| `firmware/stm32f103/f103_native.c`、`runtime/port/host/jm_host_native.c` | 表登记 + 35 个 C 函数 | 随头文件 | 板级 6 表 / 主机 5 表 |
+| `boards/f103/f103_native.c`、`runtime/port/host/jm_host_native.c` | 表登记 + 35 个 C 函数 | 随头文件 | 板级 6 表 / 主机 5 表 |
 | `docs/原生函数表.md`、`docs/包规范.md` | 契约、版本规则、项数表 | 否 | 必须同步，否则又出现 §1.2 的旧账 |
 | `tools/test-native-import.ps1`（25）、`tools/test-packages.ps1`（23）、`--check-langcard` | 预期不变（名字/参数不动就全绿） | 否 | 若签名变，夹具的 C 侧桩要改 |
 | `editors/vscode` | 只读 `spec/langcard.json` 的模块/字段 | 否 | 不改代码，只吃重新生成的语言卡 |
@@ -206,5 +206,5 @@
 - `compiler/src/pack.rs` 的 `check_native`（E129）、`pack_resolve::install` / `verify_offline`（LI022 起安装期也校验）
 - `compiler/src/pack_manifest.rs:101, 321, 480`（`native_abi` 字段与缺省）
 - `compiler/src/langcard.rs:633-657, 728-750, 1051-1076`（三字段与漂移检查）
-- `firmware/stm32f103/f103_native.c`、`runtime/port/host/jm_host_native.c`（各端口登记）
+- `boards/f103/f103_native.c`、`runtime/port/host/jm_host_native.c`（各端口登记）
 - `docs/原生函数表.md:5, 183, 197, 202, 220, 224`（旧账位置）

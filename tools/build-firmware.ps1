@@ -1,12 +1,14 @@
-﻿# 构建 STM32F103C8T6 固件骨架（砾 / JMB v1）
-# 产物：build\stm32\jishim.elf、jishim.bin、jishim.hex、jishim.map
-# 用法：.\tools\build-firmware.ps1 [-Example 你好]
+﻿# 构建砾固件（双板骨架，LI043）：默认 STM32F103C8T6；-Board gd32f407 构 GD32F407VET6 骨架。
+# 产物：<输出目录>\jishim.elf、jishim.bin、jishim.hex、jishim.map
+# 用法：.\tools\build-firmware.ps1 [-Board f103|gd32f407] [-Example 你好]
 
 param(
+    [ValidateSet("f103", "gd32f407")]
+    [string]$Board = "f103",
     [string]$Example = "你好",
     # 额外宏，用于体积/观测两档对照，例如 -Define "-DJM_STACK_DIAG=0"
     [string[]]$Define = @(),
-    # LI029 延迟取证构建：DWT CYCCNT + PendSV/SysTick/EXTI 插桩，只跑测量演示
+    # LI029 延迟取证构建：DWT CYCCNT + PendSV/SysTick/EXTI 插桩，只跑测量演示（仅 f103）
     [switch]$Latency
 )
 
@@ -26,16 +28,39 @@ foreach ($p in @($NanoSpecs, $NosysSpecs)) {
 
 Push-Location $root
 try {
-    $out = "build/stm32"
+    $boardDir = Join-Path "boards" $Board
+    $commonDir = "boards/common"
+    $isF103 = ($Board -eq "f103")
+    if ($Latency -and -not $isF103) {
+        throw "-Latency 只支持 f103（GD32F407 的延迟取证在 LI046）"
+    }
+    if ($isF103) {
+        $out = "build/stm32"
+        $cpu = "cortex-m3"
+        $startup = "$boardDir/startup_stm32f103c8.s"
+        $linker = "$boardDir/stm32f103c8.ld"
+        $portSrc = "$boardDir/stm32f103_port.c"
+        $nativeSrc = "$boardDir/f103_native.c"
+        $mainSrc = "$boardDir/main.c"
+    }
+    else {
+        $out = "build/gd32f407"
+        $cpu = "cortex-m4"
+        $startup = "$boardDir/startup_gd32f407.s"
+        $linker = "$boardDir/gd32f407.ld"
+        $portSrc = "$boardDir/gd32f407_port.c"
+        $nativeSrc = "$boardDir/gd32f407_native.c"
+        $mainSrc = "$boardDir/main.c"
+    }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
 
     # 延迟取证：不改仓库里的切换汇编，构建时在 PendSV 入口/出口插入两个 C 调用。
-    $asmPort = "firmware/stm32f103/jmk_port_cm3.s"
+    $asmPort = "$commonDir/jmk_port_cm3.s"
     $extraDefs = @()
     $extraSrc = @()
     if ($Latency) {
         $asmPort = Join-Path $out "jmk_port_cm3_lat.s"
-        $text = [IO.File]::ReadAllText((Join-Path $root "firmware/stm32f103/jmk_port_cm3.s"))
+        $text = [IO.File]::ReadAllText((Join-Path $root "$commonDir/jmk_port_cm3.s"))
         $entry = '(PendSV_Handler:\r?\n)(\s*mrs r0, psp)'
         $text = [regex]::Replace(
             $text,
@@ -53,7 +78,7 @@ try {
         }
         [IO.File]::WriteAllText($asmPort, $text, (New-Object System.Text.UTF8Encoding($false)))
         $extraDefs = @("-DJM_LATENCY_DEMO=1", "-DJMK_IPC_DEMO=0")
-        $extraSrc = @("firmware/stm32f103/jmk_latency.c")
+        $extraSrc = @("$commonDir/jmk_latency.c")
         Write-Host "== 延迟取证构建：PendSV/SysTick/EXTI 插桩 + DWT CYCCNT"
     }
 
@@ -93,26 +118,26 @@ try {
         "runtime/src/jm_loader.c", "runtime/src/jm_error.c",
         "runtime/src/jm_native.c",
         "runtime/src/jm_debug.c",
-        "firmware/stm32f103/stm32f103_port.c",
-        "firmware/stm32f103/f103_native.c",
-        "firmware/stm32f103/jmk.c",
-        "firmware/stm32f103/main.c",
+        $portSrc,
+        $nativeSrc,
+        "$commonDir/jmk.c",
+        $mainSrc,
         "$out/jm_blob.c"
     )
     & $ArmGcc `
-        -mcpu=cortex-m3 -mthumb -std=c99 -Os -g `
+        "-mcpu=$cpu" -mthumb -std=c99 -Os -g `
         -Wall -Wextra -ffreestanding -fno-common `
         -fdata-sections -ffunction-sections `
         -DJM_HEAP_SIZE=6144 `
         @Define `
         @extraDefs `
-        -I "runtime/include" -I "runtime/src" -I "firmware/stm32f103" `
+        -I "runtime/include" -I "runtime/src" -I $boardDir -I $commonDir `
         -nostartfiles `
-        -T "firmware/stm32f103/stm32f103c8.ld" `
+        -T $linker `
         "-Wl,--gc-sections" "-Wl,--print-memory-usage" `
         "-Wl,-Map=$out/jishim.map" `
         "-specs=$NanoSpecs" "-specs=$NosysSpecs" `
-        "firmware/stm32f103/startup_stm32f103c8.s" `
+        $startup `
         $asmPort `
         $src `
         @extraSrc `
