@@ -24,6 +24,9 @@
 /tools/toolchains/arm-none-eabi/
 /tools/toolchains/host-gcc/
 
+# ESP-IDF 构建会在工程目录生成 sdkconfig（默认配置在 sdkconfig.defaults 里）
+/boards/esp32c3/sdkconfig
+
 # 编辑器
 .vscode/
 .idea/

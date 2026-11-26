@@ -92,11 +92,37 @@ compiler\target\release\micc.exe examples\斐波那契.jsh --dump
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-firmware.ps1 -Example 你好
 powershell -ExecutionPolicy Bypass -File tools\build-firmware.ps1 -Example board\ADC采样
+powershell -ExecutionPolicy Bypass -File tools\build-firmware.ps1 -Board gd32f407 -Example 类   # GD32F407 骨架
 ```
 
-`-Example` 是相对 `examples\` 的路径（不带 `.jsh`）。产物在 `build\stm32\`：
-`app.jmb`、`jm_blob.c`、`jishim.elf/.bin/.hex/.map`。
-脚本会内嵌字节码、交叉编译运行时 + 端口 + JMK 内核，并打印 Flash/RAM 占用。
+`-Example` 是相对 `examples\` 的路径（不带 `.jsh`）。默认 `-Board f103`，产物在 `build\stm32\`；
+`-Board gd32f407` 产物在 `build\gd32f407\`。两边都生成 `app.jmb`、`jm_blob.c`、`jishim.elf/.bin/.hex/.map`。
+脚本会内嵌字节码、交叉编译运行时 + 板级端口 + JMK 内核，并打印 Flash/RAM 占用。
+GD32F407 目前只是 LI043 骨架（USART0/SysTick/GPIO + 空原生表），外设与上板验证在 LI044–LI046；
+该板 SWD 在 2026-11-26 实测始终 `Get IDCODE error`，排查受阻，改由 ESP32-C3 承担第二块板的验证。
+
+#### ESP32-C3（RISC-V，LI049–LI050）
+
+```powershell
+# 一次性装 ESP-IDF（仓库外，约 2–3 GB）
+git clone -b release/v5.4 --recursive https://github.com/espressif/esp-idf.git D:\esp\esp-idf
+D:\esp\esp-idf\install.ps1 esp32c3
+
+powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Example 你好
+powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Example board\网络实验
+powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Example board\蓝牙实验
+```
+
+- 板级在 `boards\esp32c3`（ESP-IDF 工程，`boards\esp32c3\main` 内是端口、原生表和 `app_main`）。
+- 控制台走芯片内置 USB-Serial/JTAG：插 Type-C 后电脑上出现的那个串口，波特率随便写（USB 虚拟串口）。
+- 时基用 `esp_timer`，延时/让出直接交 FreeRTOS；不移植 JMK 的 Cortex-M 切换汇编。
+- 原生模块：`网络`（扫描/连接/状态/地址/HTTP GET/断开）、`蓝牙`（BLE 广播 + GATT 读写与通知）、
+  `系统`（延时毫秒、毫秒计数）。规格在 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)，头文件与语言卡同源生成。
+- 构建脚本会把源码镜像到纯 ASCII 暂存目录再编译：riscv32-esp-elf-gcc 在 Windows 上不接受含中文的绝对路径
+  （命令行和 `.ninja_deps`/`.rsp` 都一样），ccache 也会因此崩，脚本已关掉 ccache。
+- 产物：`build\esp32c3\jishi_esp32c3.bin`；烧录加 `-Flash -Port COM6`。
+- 实测（2026-11-26）：`你好` 输出「你好，世界！/基石 微 3」；Wi-Fi 扫描列出真实热点；BLE 客户端写入
+  `hello-砾` 后，板子读特征返回并通知 `已收到`。
 
 ### 2.3 规范同步校验
 
@@ -288,14 +314,22 @@ runtime/                   C99 运行时（不依赖 HAL，可移植）
   include/                   jishim.h / jm_native.h / jm_port.h / jm_opcodes.h / jm_native_table.h（后两者生成）
   src/                       vm / heap / builtin / loader / native / error
   port/host/                 PC 端口（stdout、任务表）与 jmrun 入口
-firmware/stm32f103/        板级固件
-  startup_stm32f103c8.s      启动与向量表
-  stm32f103c8.ld             64 KB Flash / 20 KB RAM 链接脚本
-  jmk.c / jmk.h / jmk_port_cm3.s   JMK 任务内核
-  stm32f103_port.c / .h      USART1 / SysTick / GPIO / ADC1 / TIM2
-  f103_native.c             原生函数实现（展开 runtime/include/jm_native_table.h）
-  jmk_latency.c / .h        LI029 延迟取证（仅 -Latency 构建，默认不编）
-  main.c                     启动横幅、注册原生表、把内嵌字节码放进 JMK 任务运行
+boards/                    板级目录（LI043 起）
+  f103/                      STM32F103C8T6 板级
+    startup_stm32f103c8.s      启动与向量表
+    stm32f103c8.ld             64 KB Flash / 20 KB RAM 链接脚本
+    stm32f103_port.c / .h      USART1 / SysTick / GPIO / ADC1 / TIM2
+    f103_native.c             原生函数实现（展开 runtime/include/jm_native_table.h）
+    main.c                     启动横幅、注册原生表、把内嵌字节码放进 JMK 任务运行
+  gd32f407/                 GD32F407VET6 板级骨架
+    startup_gd32f407.s         启动与向量表（Cortex-M4）
+    gd32f407.ld                512 KB Flash / 192 KB RAM 链接脚本
+    gd32f407_port.c / .h       USART0 / SysTick / GPIO（LI043 最小端口）
+    gd32f407_native.c / .h     原生表骨架（LI045 逐项移植）
+    main.c                     启动横幅、直接运行内嵌字节码
+  common/                   JMK 任务内核（与板卡无关）
+    jmk.c / jmk.h / jmk_port_cm3.s
+    jmk_latency.c / .h        LI029 延迟取证（仅 f103 -Latency 构建）
 examples/                  砾源码示例（board/ 下是上板示例）
 tests/expected/            主机回归基准输出
 tests/errors/              编译期 / 运行期错误用例

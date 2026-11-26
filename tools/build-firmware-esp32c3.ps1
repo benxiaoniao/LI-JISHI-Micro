@@ -1,0 +1,111 @@
+﻿# 构建砾固件（ESP32-C3）：micc 编译 .jmb -> 生成内嵌数组 -> 镜像到 ASCII 目录 -> idf.py 构建。
+# 产物：build\esp32c3\jishi_esp32c3.bin / .elf / .map
+# 用法：.\tools\build-firmware-esp32c3.ps1 [-Example 你好] [-IdfPath D:\esp\esp-idf] [-Flash -Port COM6]
+#
+# 为什么要镜像：riscv32-esp-elf-gcc 在 Windows 上不接受含中文的绝对路径
+# （命令行和 .rsp 都一样，会报 sdkconfig.h: No such file or directory），
+# 而 ESP-IDF 的 CMake 会把构建目录解析回真实路径。这里把需要的源码同步到
+# 纯 ASCII 的暂存目录再构建，产物回拷到仓库的 build\esp32c3\。
+
+param(
+    [string]$Example = "你好",
+    [string]$IdfPath = "D:\esp\esp-idf",
+    # ASCII 暂存目录（默认在 TEMP 下：路径纯 ASCII，且允许脚本清理旧配置）
+    [string]$Stage = "$env:TEMP\jishi-esp32c3-src",
+    # 只生成字节码，不跑 idf.py
+    [switch]$NoBuild,
+    # 构建后直接烧录
+    [switch]$Flash,
+    [string]$Port = "COM6"
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+
+if (-not (Test-Path (Join-Path $IdfPath "export.ps1"))) {
+    throw ("找不到 ESP-IDF：$IdfPath（先跑 install.ps1 esp32c3）")
+}
+
+function Sync-Tree([string]$src, [string]$dst, [string[]]$xd = @(), [string[]]$xf = @()) {
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    $args = @($src, $dst, "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/R:1", "/W:1")
+    if ($xd.Count -gt 0) { $args += "/XD"; $args += $xd }
+    if ($xf.Count -gt 0) { $args += "/XF"; $args += $xf }
+    & robocopy @args | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw ("robocopy 失败：" + $src + " -> " + $dst) }
+}
+
+Push-Location $root
+try {
+    $out = "build/esp32c3"
+    New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+    Write-Host "== 1/4 构建 micc"
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $cargoLog = & cargo build --release --manifest-path "compiler/Cargo.toml" 2>&1
+    $cargoExit = $LASTEXITCODE
+    $ErrorActionPreference = $savedEap
+    if ($cargoExit -ne 0) {
+        $cargoLog | Out-Host
+        throw "micc 构建失败"
+    }
+    $micc = "compiler/target/release/micc.exe"
+
+    Write-Host "== 2/4 校验原生表头"
+    & $micc --check-native
+    if ($LASTEXITCODE -ne 0) { throw "原生表头与规格不一致" }
+
+    Write-Host "== 3/4 编译示例并生成内嵌数组"
+    & $micc ("examples/" + $Example + ".jsh") -o "$out/app.jmb" --strip-debug | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw ("编译失败：" + $Example + ".jsh") }
+    & $micc --emit-blob "$out/app.jmb" -o "$out/jm_blob.c"
+    if ($LASTEXITCODE -ne 0) { throw "生成 jm_blob.c 失败" }
+
+    if ($NoBuild) {
+        Write-Host ("字节码与内嵌数组已生成：" + (Join-Path $root $out))
+        return
+    }
+
+    Write-Host ("== 4/4 同步到 ASCII 暂存目录并构建：" + $Stage)
+    Sync-Tree "runtime" (Join-Path $Stage "runtime")
+    Sync-Tree "boards/esp32c3" (Join-Path $Stage "boards/esp32c3") @("build") @("sdkconfig")
+    New-Item -ItemType Directory -Force -Path (Join-Path $Stage "blob") | Out-Null
+    Copy-Item "$out/jm_blob.c" (Join-Path $Stage "blob/jm_blob.c") -Force
+
+    # sdkconfig 一旦生成就不会再读 sdkconfig.defaults；默认配置改过就删掉让它重新生成。
+    $stageProj = Join-Path $Stage "boards/esp32c3"
+    $stageCfg = Join-Path $stageProj "sdkconfig"
+    $stageDef = Join-Path $stageProj "sdkconfig.defaults"
+    if ((Test-Path $stageCfg) -and (Test-Path $stageDef) -and
+        ((Get-Item $stageDef).LastWriteTime -gt (Get-Item $stageCfg).LastWriteTime)) {
+        Remove-Item $stageCfg -Force
+        Write-Host "   sdkconfig.defaults 已更新，重建 sdkconfig"
+    }
+
+    . (Join-Path $IdfPath "export.ps1") | Out-Null
+    $env:IDF_TARGET = "esp32c3"
+    # 仓库路径含中文时 ccache 的 std::filesystem 也会报 Illegal byte sequence，直接关掉。
+    $env:CCACHE_DISABLE = "1"
+    $proj = Join-Path $Stage "boards/esp32c3"
+    $build = Join-Path $Stage "build/idf"
+    $blob = Join-Path $Stage "blob/jm_blob.c"
+
+    & idf.py -C $proj -B $build -D "JISHI_BLOB_C=$blob" -D "IDF_CCACHE_ENABLE=OFF" build
+    if ($LASTEXITCODE -ne 0) { throw "idf.py 构建失败" }
+
+    foreach ($name in @("jishi_esp32c3.bin", "jishi_esp32c3.elf", "jishi_esp32c3.map")) {
+        $p = Join-Path $build $name
+        if (Test-Path $p) { Copy-Item $p (Join-Path $out $name) -Force }
+    }
+    Write-Host ("固件产物：" + (Join-Path $root $out) + "\jishi_esp32c3.bin")
+
+    if ($Flash) {
+        Write-Host ("== 烧录到 " + $Port)
+        & idf.py -C $proj -B $build -p $Port flash
+        if ($LASTEXITCODE -ne 0) { throw "烧录失败" }
+    }
+}
+finally {
+    Pop-Location
+}

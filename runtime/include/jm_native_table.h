@@ -115,3 +115,54 @@
 
 #endif /* F103_BUS_TABLE_H */
 
+/* 原生表 esp32c3_net：8 项 */
+#ifndef ESP32C3_NET_TABLE_H
+#define ESP32C3_NET_TABLE_H
+
+#define ESP32C3_NET_TABLE_NAME "esp32c3_net"
+#define ESP32C3_NET_ENTRY_COUNT 8u
+
+/* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
+#define ESP32C3_NET_TABLE_INIT \
+    {"网络扫描", n_net_scan, 1u, 1u, 0u, 0u}, \
+    {"热点名称", n_net_ap_name, 1u, 1u, 0u, 0u}, \
+    {"热点信号", n_net_ap_rssi, 1u, 1u, 0u, 0u}, \
+    {"网络连接", n_net_connect, 2u, 2u, 0u, 0u}, \
+    {"网络状态", n_net_status, 0u, 0u, 0u, 0u}, \
+    {"网络地址", n_net_ip, 0u, 0u, 0u, 0u}, \
+    {"网络获取", n_net_http_get, 2u, 2u, 0u, 0u}, \
+    {"网络断开", n_net_disconnect, 0u, 0u, 0u, 0u}
+
+#endif /* ESP32C3_NET_TABLE_H */
+
+/* 原生表 esp32c3_ble：5 项 */
+#ifndef ESP32C3_BLE_TABLE_H
+#define ESP32C3_BLE_TABLE_H
+
+#define ESP32C3_BLE_TABLE_NAME "esp32c3_ble"
+#define ESP32C3_BLE_ENTRY_COUNT 5u
+
+/* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
+#define ESP32C3_BLE_TABLE_INIT \
+    {"蓝牙启动", n_ble_start, 1u, 1u, 0u, 0u}, \
+    {"蓝牙已连接", n_ble_connected, 0u, 0u, 0u, 0u}, \
+    {"蓝牙写入", n_ble_write, 1u, 1u, 0u, 0u}, \
+    {"蓝牙读取", n_ble_read, 0u, 0u, 0u, 0u}, \
+    {"蓝牙停止", n_ble_stop, 0u, 0u, 0u, 0u}
+
+#endif /* ESP32C3_BLE_TABLE_H */
+
+/* 原生表 esp32c3_sys：2 项 */
+#ifndef ESP32C3_SYS_TABLE_H
+#define ESP32C3_SYS_TABLE_H
+
+#define ESP32C3_SYS_TABLE_NAME "esp32c3_sys"
+#define ESP32C3_SYS_ENTRY_COUNT 2u
+
+/* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
+#define ESP32C3_SYS_TABLE_INIT \
+    {"延时毫秒", n_sys_delay, 1u, 1u, 0u, 0u}, \
+    {"毫秒计数", n_sys_millis, 0u, 0u, 0u, 0u}
+
+#endif /* ESP32C3_SYS_TABLE_H */
+
