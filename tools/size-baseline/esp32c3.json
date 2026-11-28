@@ -1,0 +1,55 @@
+{
+    "schema":  "jishi.size/1",
+    "board":  "esp32c3",
+    "generated":  "2026-11-28",
+    "label":  "外设自检",
+    "flash":  {
+                  "used":  1462640,
+                  "limit":  1572864
+              },
+    "ram":  {
+                "used":  69020,
+                "limit":  0,
+                "stack_headroom":  0
+            },
+    "sections":  {
+                     ".rtc.force_fast":  0,
+                     ".debug_line_str":  10112,
+                     ".debug_abbrev":  506250,
+                     ".debug_ranges":  322272,
+                     ".debug_loclists":  78475,
+                     ".rtc.force_slow":  28,
+                     ".iram0.bss":  0,
+                     ".debug_loc":  2425661,
+                     ".riscv.attributes":  106,
+                     ".debug_line":  3467405,
+                     ".flash_rodata_dummy":  1179648,
+                     ".rtc.text":  0,
+                     ".dram0.bss":  55112,
+                     ".debug_aranges":  70896,
+                     ".debug_rnglists":  5309,
+                     ".flash.text":  1118584,
+                     ".eh_frame_hdr":  0,
+                     ".iram0.data":  0,
+                     ".rtc_noinit":  0,
+                     ".flash.appdesc":  256,
+                     ".flash.tdata":  0,
+                     ".noinit":  0,
+                     ".debug_frame":  358468,
+                     ".dram0.heap_start":  8,
+                     ".dram0.dummy":  113664,
+                     ".flash.rodata_noload":  15469,
+                     ".iram0.text":  113540,
+                     ".iram0.text_end":  124,
+                     ".eh_frame":  0,
+                     ".debug_str":  599960,
+                     ".flash.rodata":  216204,
+                     ".rtc_reserved":  24,
+                     ".dram0.data":  13908,
+                     ".debug_info":  4907398,
+                     ".comment":  134
+                 },
+    "text":  {
+                 "app_jmb":  884
+             }
+}

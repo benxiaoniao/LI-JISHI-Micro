@@ -77,7 +77,7 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 [test-packages.ps1](tools/test-packages.ps1) 包用例、
 [test-debug.ps1](tools/test-debug.ps1) 调试表用例、
 [test-arduino.ps1](tools/test-arduino.ps1) Arduino 库验收）。
-只想构建不跑回归时加 `-SkipTests`；CI 拆成 `windows` / `packages` / `cross-platform`（Ubuntu、macOS）三个 job，本地可用 `-SkipPackages` 跳过 `test-packages`。
+只想构建不跑回归时加 `-SkipTests`；CI 拆成 `windows`（主机回归 + F103 固件）、`esp32c3`（ESP-IDF 固件）、`packages`、`cross-platform`（Ubuntu、macOS）四个 job，本地可用 `-SkipPackages` 跳过 `test-packages`。
 
 单独编译/运行/反汇编：
 
@@ -99,11 +99,11 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware.ps1 -Example board
 仓库里还留着一份 GD32F407 的板级骨架（`-Board gd32f407`），但它不在路线图内、也不参与任何验证。
 第二块板的验证由 ESP32-C3 承担，见下。
 
-#### ESP32-C3（RISC-V，LI044–LI046）
+#### ESP32-C3（RISC-V，LI044–LI048）
 
 ```powershell
-# 一次性装 ESP-IDF（仓库外，约 2–3 GB）
-git clone -b release/v5.4 --recursive https://github.com/espressif/esp-idf.git D:\esp\esp-idf
+# 一次性装 ESP-IDF（仓库外，约 2–3 GB）；版本与 CI 一致为 v5.4.4
+git clone -b v5.4.4 --recursive https://github.com/espressif/esp-idf.git D:\esp\esp-idf
 D:\esp\esp-idf\install.ps1 esp32c3
 
 powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Example 你好
@@ -116,11 +116,18 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 - 时基用 `esp_timer`，延时/让出直接交 FreeRTOS；不移植 JMK 的 Cortex-M 切换汇编。
 - 原生模块：`网络`（扫描/连接/状态/地址/HTTP GET/断开）、`蓝牙`（BLE 广播 + GATT 读写与通知）、
   `系统`（延时毫秒、毫秒计数、微秒计数）。规格在 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)，头文件与语言卡同源生成。
+- 基础外设（LI047）：`导入 引脚 / ADC / 定时器 / 总线` 与 F103 同名同参数，引脚号直接用 GPIO 号 0–21
+  （11–17 是片内 Flash）；自检示例 `examples\board\外设自检.jsh` 覆盖 GPIO 回读、定时器、ADC、I2C 扫描与 SPI 回环。
 - 板上性能基线（LI046）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载；
   160 MHz 单核 RISC-V 实测 循环 30 万次 2.54 s、fib(23) 0.84 s、类 10 万次方法调用 1.53 s（约 1.6–2.0 MIPS），详见 [docs/性能基准.md](docs/性能基准.md) §4.1。
+- 体积基线（LI048）：`外设自检` 应用镜像 **1 462 640 B / 1 572 864 B 应用分区（92.99%）**，
+  静态 RAM **69 020 B**（.dram0.data 13 908 + .dram0.bss 55 112，片内 400 KB 由 IDF 动态分配）；
+  基线入库在 `tools\size-baseline\esp32c3.json`，对比命令 `tools\size-report.ps1 -Board esp32c3`。
 - 构建脚本会把源码镜像到纯 ASCII 暂存目录再编译：riscv32-esp-elf-gcc 在 Windows 上不接受含中文的绝对路径
   （命令行和 `.ninja_deps`/`.rsp` 都一样），ccache 也会因此崩，脚本已关掉 ccache。
-- 产物：`build\esp32c3\jishi_esp32c3.bin`；烧录加 `-Flash -Port COM6`。
+- 产物：`build\esp32c3\jishi_esp32c3.bin`（应用）、`jishi_esp32c3.elf/.map`、`bootloader.bin`、`partition-table.bin`；
+  烧录加 `-Flash -Port COM6`（等价于下面 §3.2 的 esptool 命令）。
+- ESP-IDF 默认找 `D:\esp\esp-idf`，也可以先设 `IDF_PATH` 或用 `-IdfPath` 指定；版本与 CI 一致为 **v5.4.4**。
 - 实测（2026-11-26）：`你好` 输出「你好，世界！/基石 微 3」；Wi-Fi 扫描列出真实热点；BLE 客户端写入
   `hello-砾` 后，板子读特征返回并通知 `已收到`。
 
@@ -247,13 +254,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/bench.ps1
 | 类（10 万次方法调用） | 17.434 ms | 10.484 ms | −39.9% | 149 → 248 MIPS |
 | 循环（30 万次迭代） | 39.283 ms | 15.454 ms | −60.7% | 130 → 330 MIPS |
 
-固件 `类` 55 500 B Flash / 17 412 B RAM（+296 B / +0 B）。板上计时待补测（串口已接入，LI042 期间未采集），详见 [docs/性能基准.md](docs/性能基准.md)。
+固件 `类` 55 500 B Flash / 17 412 B RAM（+296 B / +0 B）。板上计时改在 ESP32-C3 上补测，见 [docs/性能基准.md](docs/性能基准.md) §4.1 与 LI046。
 
 ---
 
 ## 3. 烧录与串口
 
-### 3.1 SWD 烧录
+两块板的烧录方式不同：F103 走 SWD（ST-LINK），ESP32-C3 走芯片内置 USB-Serial/JTAG + esptool。
+
+### 3.1 SWD 烧录（STM32F103C8T6）
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\flash-firmware.ps1          # 只预览命令
@@ -265,18 +274,39 @@ powershell -ExecutionPolicy Bypass -File tools\flash-firmware.ps1 -Apply   # 实
 `STM32_PROGRAMMER_CLI` 指向 `STM32_Programmer_CLI.exe`，或改 [tools/flash-firmware.ps1](tools/flash-firmware.ps1) 顶部的 `$cli`。
 CLI 随 **STM32CubeProgrammer**（或 STM32CubeIDE）安装，下载与路径见 [docs/工具链.md](docs/工具链.md) 第 5 步。
 
-### 3.2 接线
+### 3.2 esptool 烧录（ESP32-C3）
 
-| 板子 | USB 转串口（CH340） |
-|------|---------------------|
-| PA9（USART1_TX） | RXD |
-| PA10（USART1_RX） | TXD |
-| GND | GND（必须共地） |
+先构建（产物在 `build\esp32c3\`），再按偏移写三个文件；`-Flash -Port COM6` 是同一件事的封装：
 
-串口参数固定 **115200 8N1**，输出为 UTF-8 中文。
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Example board\外设自检
+
+python -m esptool -c esp32c3 -p COM6 -b 460800 `
+  --before default_reset --after hard_reset write_flash `
+  --flash_mode dio --flash_size 4MB --flash_freq 80m `
+  0x0 build\esp32c3\bootloader.bin `
+  0x8000 build\esp32c3\partition-table.bin `
+  0x10000 build\esp32c3\jishi_esp32c3.bin
+```
+
+- 片内 Flash 只能 **DIO**（QIO 在二级引导 `ets_loader` 处复位），所以固定 `--flash_mode dio`。
+- 串口就是插 Type-C 后出现的那个 USB 虚拟串口，波特率只影响烧录，不影响程序输出。
+- Release 页的附件按板卡命名：`jishi-f103-class.{bin,hex,elf,map}`、
+  `jishi-esp32c3-periph.{bin,elf,map}`、`jishi-esp32c3-bootloader.bin`、`jishi-esp32c3-partition-table.bin`；
+  文件名里的 `class` / `periph` 对应内嵌示例 `类` 与 `board/外设自检`。
+
+### 3.3 接线
+
+| 板子 | 连接 |
+|------|------|
+| STM32F103C8T6 | PA9（USART1_TX）→ CH340 的 RXD；PA10（USART1_RX）→ TXD；GND 共地 |
+| ESP32-C3 | 只用一根 Type-C：内置 USB-Serial/JTAG，同时承担烧录与串口 |
+
+F103 串口参数固定 **115200 8N1**，输出为 UTF-8 中文。
 其他板载资源：PC13 = LED（低电平点亮）；PA0–PA7 = ADC1 通道 0–7（12 位，VDDA = 3.3 V）。
+ESP32-C3 的引脚直接用 GPIO 号 0–21（11–17 是片内 Flash），ADC 通道 0–4 对应 GPIO0–4。
 
-### 3.3 抓串口
+### 3.4 抓串口
 
 先确认实际端口（CH340 常见 COM3–COM8，别照抄示例里的 COM3）：
 
@@ -357,6 +387,7 @@ docs/                      路径图、字节码规格、原生函数表、调�
 |------|------|
 | [tools/build.ps1](tools/build.ps1) | 主机构建 + 六套回归（`-SkipTests` 跳过回归，`-SkipPackages` 跳过包用例） |
 | [tools/build-firmware.ps1](tools/build-firmware.ps1) | 交叉编译固件（`-Example 名字` 切换示例；`-Latency` 生成 DWT 延迟取证构建） |
+| [tools/build-firmware-esp32c3.ps1](tools/build-firmware-esp32c3.ps1) | ESP32-C3 固件（`-Example` / `-Flash -Port`；自动带出 bootloader 与分区表） |
 | [tools/flash-firmware.ps1](tools/flash-firmware.ps1) | SWD 烧录（默认预览，`-Apply` 才写） |
 | [tools/capture-serial.ps1](tools/capture-serial.ps1) | 串口录制到 `build\uart\`（`-Port` / `-Seconds` / `-Out`） |
 | [tools/test.ps1](tools/test.ps1) | 输出回归（逐字节对比 `tests\expected`，62/62） |
@@ -368,7 +399,7 @@ docs/                      路径图、字节码规格、原生函数表、调�
 | [tools/test-arduino.ps1](tools/test-arduino.ps1) | Arduino 库验收（生成库 + Arduino 兼容桩编译/运行，14/14） |
 | [tools/pack-arduino.ps1](tools/pack-arduino.ps1) | 生成 STM32duino 库目录与 zip（`-Example 名字` 换内嵌程序，`-NoZip` 只出目录） |
 | [tools/index-site.ps1](tools/index-site.ps1) | 从 `砾索引.toml` 生成静态包站 `index.html` + `index.json`（`-Index` / `-Out` / `-Pubkey`） |
-| [tools/size-report.ps1](tools/size-report.ps1) | 固件 Flash/RAM 体积报告与基线对比（`-Label` 命名，`-UpdateBaseline` 更新基线） |
+| [tools/size-report.ps1](tools/size-report.ps1) | 固件 Flash/RAM 体积报告与基线对比（`-Board f103\|esp32c3`，`-Label` 命名，`-WriteBaseline` 更新本板基线） |
 | [tools/toolchains.ps1](tools/toolchains.ps1) | 工具链定位与版本自检 |
 | [tools/fetch-toolchain.ps1](tools/fetch-toolchain.ps1) | 按锁文件下载并校验 ARM 工具链 |
 
@@ -377,8 +408,8 @@ docs/                      路径图、字节码规格、原生函数表、调�
 ## 6. 当前状态与已知限制
 
 **资源预算**：64 KB Flash / 20 KB SRAM。含 JMK 内核、ADC/定时器驱动、闭包/异常/类运行时的当前固件
-`类` 示例实测 **54 252 B Flash（82.78%）**、**17 404 B RAM（84.98%）**；Flash 余量 **11 284 B**，
-RAM 余量 **3 076 B**（= 20 480 − 17 404），是最紧的约束，再加功能前先看 `jishim.map`。
+`类` 示例实测 **55 500 B Flash（84.69%）**、**17 412 B RAM（85.02%）**；Flash 余量 **10 036 B**，
+RAM 余量 **3 068 B**（= 20 480 − 17 412），是最紧的约束，再加功能前先看 `jishim.map`。
 
 **已上板验证**：USART1 输出、PC13 点灯、JMK 调度与栈池、ADC 零点（PA0 接 GND 读 0 / 0 mV）、
 ADC 满量程（PA0 接 3V3 读 4095 / 3300 mV，末位 4094 属正常抖动）、SysTick 1 ms 毫秒计数（`定时器计数` / `定时器延时` 的时基）。

@@ -2,9 +2,10 @@
 #
 # 覆盖范围（缺硬件，以下只能在开发机做）：
 #   - ST-LINK 烧录与真机启动（tools/flash-firmware.ps1）
+#   - esptool 烧录 ESP32-C3 与真机启动（tools/build-firmware-esp32c3.ps1 -Flash）
 #   - 串口采集与实机时序（tools/capture-serial.ps1）
 #   - ADC / PWM / 定时器的电气行为、20 KB SRAM 的真实运行余量
-# CI 只验证：主机编译与全部回归、规范防漂移、交叉编译产物、静态体积对比。
+# CI 只验证：主机编译与全部回归、规范防漂移、两块板的交叉编译产物、静态体积对比。
 # 打包回归（test-packages）拆到独立 job，失败时不用翻整条主构建日志。
 #
 # 环境说明：
@@ -14,6 +15,9 @@
 #     tools/toolchains.ps1 被 dot-source 时只记录 [问题] 不退出，构建与回归才是门禁。
 #   - arm-none-eabi 走 tools/fetch-toolchain.ps1，按 toolchain.lock.json 的
 #     sha256 校验，装到 %LOCALAPPDATA%\jishi\toolchains\arm-none-eabi（纯 ASCII 路径）。
+#   - ESP32-C3 用 ESP-IDF v5.4.4（与开发机一致）；IDF 本体与 .espressif 工具链都走缓存。
+#     首次（缓存未命中）要 clone --recursive 并装工具，耗时明显长于后续跑。
+
 
 name: CI
 
@@ -75,15 +79,15 @@ jobs:
         shell: pwsh
         run: ./tools/build-firmware.ps1 -Example 类
 
-      - name: 体积报告（对比入库基线）
+      - name: 体积报告（对比入库基线 tools\size-baseline\f103.json）
         shell: pwsh
-        run: ./tools/size-report.ps1 -Label "类示例"
+        run: ./tools/size-report.ps1 -Board f103 -Label "类示例"
 
       - name: 上传固件与体积快照
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: firmware-size
+          name: firmware-f103
           path: |
             build/stm32/jishim.elf
             build/stm32/jishim.bin
@@ -91,6 +95,71 @@ jobs:
             build/stm32/jishim.map
             build/stm32/size-report.json
           if-no-files-found: warn
+
+  esp32c3:
+    name: ESP32-C3 固件 / 体积
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    env:
+      IDF_PATH: C:\esp\esp-idf
+      IDF_TOOLS_PATH: C:\Users\runneradmin\.espressif
+      IDF_VERSION: v5.4.4
+
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 ESP-IDF 与工具链
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\esp\esp-idf
+            C:\Users\runneradmin\.espressif
+          key: esp-idf-${{ env.IDF_VERSION }}-1
+
+      - name: 获取 ESP-IDF（缓存未命中时）
+        shell: pwsh
+        run: |
+          if (-not (Test-Path (Join-Path $env:IDF_PATH "export.ps1"))) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $env:IDF_PATH) | Out-Null
+            git clone -b $env:IDF_VERSION --depth 1 --recursive https://github.com/espressif/esp-idf.git $env:IDF_PATH
+            if ($LASTEXITCODE -ne 0) { throw "clone ESP-IDF 失败" }
+          } else {
+            Write-Host "ESP-IDF 来自缓存：$env:IDF_PATH"
+          }
+
+      - name: 安装 ESP-IDF 工具（esp32c3）
+        shell: pwsh
+        run: |
+          & (Join-Path $env:IDF_PATH "install.ps1") esp32c3
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 失败" }
+
+      - name: 编译固件（外设自检，覆盖四张基础外设表）
+        shell: pwsh
+        run: ./tools/build-firmware-esp32c3.ps1 -Example board\外设自检 -IdfPath $env:IDF_PATH
+
+      - name: 体积报告（对比入库基线 tools\size-baseline\esp32c3.json）
+        shell: pwsh
+        run: ./tools/size-report.ps1 -Board esp32c3 -Label "外设自检"
+
+      - name: 上传固件与体积快照
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-esp32c3
+          path: |
+            build/esp32c3/jishi_esp32c3.bin
+            build/esp32c3/jishi_esp32c3.elf
+            build/esp32c3/jishi_esp32c3.map
+            build/esp32c3/bootloader.bin
+            build/esp32c3/partition-table.bin
+            build/esp32c3/size-report.json
+          if-no-files-found: warn
+
 
   packages:
     name: 打包回归（独立 job）

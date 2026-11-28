@@ -1,0 +1,166 @@
+# 砾（LI）发布：打 v* 标签时构建两块板的固件并挂到 Release（LI048）
+#
+# 产物命名（同一份 Release 里按板区分）：
+#   jishi-f103-class.{bin,hex,elf,map}        STM32F103C8T6，内嵌 examples/类.jsh
+#   jishi-esp32c3-periph.{bin,elf,map}        ESP32-C3 应用镜像，内嵌 examples/board/外设自检.jsh
+#   jishi-esp32c3-bootloader.bin              ESP-IDF 引导，写 0x0
+#   jishi-esp32c3-partition-table.bin         分区表，写 0x8000
+#
+# 手动触发（workflow_dispatch）只构建、不建 Release，用来验证发布链路。
+#
+# 说明：这里不跑主机回归与打包回归，那两套在 ci.yml 里；发布只负责「能烧的产物」。
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  f103:
+    name: 固件 F103
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 arm-none-eabi 工具链
+        uses: actions/cache@v4
+        with:
+          path: C:\Users\runneradmin\AppData\Local\jishi\toolchains\arm-none-eabi
+          key: arm-none-eabi-${{ hashFiles('tools/toolchains/toolchain.lock.json') }}
+
+      - name: 安装 arm-none-eabi 工具链
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA "jishi\toolchains\arm-none-eabi"
+          if (-not (Test-Path $dir)) { ./tools/fetch-toolchain.ps1 }
+
+      - name: 构建 F103 固件（类示例）
+        shell: pwsh
+        run: ./tools/build-firmware.ps1 -Board f103 -Example 类
+
+      - name: 整理发布产物
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/stm32/jishim.bin dist/jishi-f103-class.bin
+          Copy-Item build/stm32/jishim.hex dist/jishi-f103-class.hex
+          Copy-Item build/stm32/jishim.elf dist/jishi-f103-class.elf
+          Copy-Item build/stm32/jishim.map dist/jishi-f103-class.map
+
+      - name: 上传临时产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-f103
+          path: dist/*
+          if-no-files-found: error
+
+  esp32c3:
+    name: 固件 ESP32-C3
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    env:
+      IDF_PATH: C:\esp\esp-idf
+      IDF_TOOLS_PATH: C:\Users\runneradmin\.espressif
+      IDF_VERSION: v5.4.4
+
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 ESP-IDF 与工具链
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\esp\esp-idf
+            C:\Users\runneradmin\.espressif
+          key: esp-idf-${{ env.IDF_VERSION }}-1
+
+      - name: 获取 ESP-IDF（缓存未命中时）
+        shell: pwsh
+        run: |
+          if (-not (Test-Path (Join-Path $env:IDF_PATH "export.ps1"))) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $env:IDF_PATH) | Out-Null
+            git clone -b $env:IDF_VERSION --depth 1 --recursive https://github.com/espressif/esp-idf.git $env:IDF_PATH
+            if ($LASTEXITCODE -ne 0) { throw "clone ESP-IDF 失败" }
+          }
+
+      - name: 安装 ESP-IDF 工具（esp32c3）
+        shell: pwsh
+        run: |
+          & (Join-Path $env:IDF_PATH "install.ps1") esp32c3
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 失败" }
+
+      - name: 构建 ESP32-C3 固件（外设自检）
+        shell: pwsh
+        run: ./tools/build-firmware-esp32c3.ps1 -Example board\外设自检 -IdfPath $env:IDF_PATH
+
+      - name: 整理发布产物
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/esp32c3/jishi_esp32c3.bin dist/jishi-esp32c3-periph.bin
+          Copy-Item build/esp32c3/jishi_esp32c3.elf dist/jishi-esp32c3-periph.elf
+          Copy-Item build/esp32c3/jishi_esp32c3.map dist/jishi-esp32c3-periph.map
+          Copy-Item build/esp32c3/bootloader.bin dist/jishi-esp32c3-bootloader.bin
+          Copy-Item build/esp32c3/partition-table.bin dist/jishi-esp32c3-partition-table.bin
+
+      - name: 上传临时产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-esp32c3
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: 建 Release
+    needs: [f103, esp32c3]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 下载两块板的产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 发布
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body: |
+            两块板的可烧录产物（同一份源码，示例分别为 `类` 与 `board/外设自检`）。
+
+            | 板卡 | 文件 | 写入方式 |
+            |---|---|---|
+            | STM32F103C8T6 | `jishi-f103-class.bin` / `.hex` | SWD（ST-LINK）：`0x08000000`，或 `tools\flash-firmware.ps1 -Apply` |
+            | ESP32-C3 | `jishi-esp32c3-periph.bin` | esptool：应用写 `0x10000`（另需 bootloader `0x0`、分区表 `0x8000`） |
+
+            ESP32-C3 一次写三个文件：
+
+            ```
+            python -m esptool -c esp32c3 -p COM6 -b 460800 ^
+              --before default_reset --after hard_reset write_flash ^
+              --flash_mode dio --flash_size 4MB --flash_freq 80m ^
+              0x0 jishi-esp32c3-bootloader.bin ^
+              0x8000 jishi-esp32c3-partition-table.bin ^
+              0x10000 jishi-esp32c3-periph.bin
+            ```
+
+            串口与接线见仓库 README「3. 烧录与串口」。`jishi-f103-class.map` 与 `jishi-esp32c3-periph.map` 是链接映射，用于体积归因。

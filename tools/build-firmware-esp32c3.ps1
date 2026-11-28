@@ -11,7 +11,7 @@ param(
     [string]$Example = "你好",
     # 直接指定 .jsh 绝对路径（用于带凭据的本地实验，凭据不进仓库）
     [string]$ExampleFile = "",
-    [string]$IdfPath = "D:\esp\esp-idf",
+    [string]$IdfPath = $(if ($env:IDF_PATH) { $env:IDF_PATH } else { "D:\esp\esp-idf" }),
     # ASCII 暂存目录（默认在 TEMP 下：路径纯 ASCII，且允许脚本清理旧配置）
     [string]$Stage = "$env:TEMP\jishi-esp32c3-src",
     # 只生成字节码，不跑 idf.py
@@ -86,7 +86,11 @@ try {
         Write-Host "   sdkconfig.defaults 已更新，重建 sdkconfig"
     }
 
-    . (Join-Path $IdfPath "export.ps1") | Out-Null
+    # export.ps1 用 python 打印激活信息（stderr），在 Stop 策略下会被当成终止错误。
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    . (Join-Path $IdfPath "export.ps1") *>&1 | Out-Null
+    $ErrorActionPreference = $savedEap
     $env:IDF_TARGET = "esp32c3"
     # 仓库路径含中文时 ccache 的 std::filesystem 也会报 Illegal byte sequence，直接关掉。
     $env:CCACHE_DISABLE = "1"
@@ -100,6 +104,14 @@ try {
     foreach ($name in @("jishi_esp32c3.bin", "jishi_esp32c3.elf", "jishi_esp32c3.map")) {
         $p = Join-Path $build $name
         if (Test-Path $p) { Copy-Item $p (Join-Path $out $name) -Force }
+    }
+    # 发布/手工烧录还需要引导与分区表：一起拷到产物目录，方便按偏移写三个文件。
+    foreach ($pair in @(
+        @{ src = "bootloader/bootloader.bin"; dst = "bootloader.bin" },
+        @{ src = "partition_table/partition-table.bin"; dst = "partition-table.bin" }
+    )) {
+        $p = Join-Path $build $pair.src
+        if (Test-Path $p) { Copy-Item $p (Join-Path $out $pair.dst) -Force }
     }
     Write-Host ("固件产物：" + (Join-Path $root $out) + "\jishi_esp32c3.bin")
 
