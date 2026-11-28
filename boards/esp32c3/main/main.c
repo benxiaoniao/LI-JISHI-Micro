@@ -21,7 +21,7 @@ void app_main(void)
     if (esp32c3_native_register() != 0) {
         port_log("[原生] 登记失败\r\n");
     } else {
-        port_log("[原生] 板级原生表：骨架未移植（后续里程碑补齐）\r\n");
+        port_log("[原生] 网络 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线\r\n");
     }
 
     port_log("\r\n[砾] 开始执行\r\n");

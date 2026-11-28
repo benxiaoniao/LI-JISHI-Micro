@@ -27,6 +27,10 @@ idf_component_register(
         esp_timer
         esp_driver_gpio
         esp_driver_usb_serial_jtag
+        esp_driver_ledc
+        esp_driver_i2c
+        esp_driver_spi
+        esp_adc
         esp_hw_support
         esp_wifi
         esp_netif

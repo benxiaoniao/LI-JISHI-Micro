@@ -18,6 +18,11 @@
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
 
+#include "esp_adc/adc_oneshot.h"
+#include "driver/ledc.h"
+#include "driver/i2c_master.h"
+#include "driver/spi_master.h"
+
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_gap_ble_api.h"
@@ -26,6 +31,7 @@
 
 #include "jm_native.h"
 #include "jm_native_table.h"
+#include "jm_port.h"
 #include "esp32c3_native.h"
 #include "esp32c3_port.h"
 
@@ -698,6 +704,550 @@ static int n_sys_micros(JmStateRef st, const JmValue *args, uint8_t nargs, JmVal
     return JM_NATIVE_OK;
 }
 
+/* ---------------- 基础外设：引脚 / 定时器 / PWM / ADC / 总线 ---------------- */
+
+/*
+ * 与 F103 同名同参数：`导入 引脚/ADC/定时器/总线` 的源码不用改。
+ * 差别只在引脚编号：ESP32-C3 直接用 GPIO 号 0–21（GPIO11–17 是片内 Flash，禁用）。
+ */
+
+#define PIN_MAX        21
+#define PIN_FLASH_LO   11
+#define PIN_FLASH_HI   17
+
+static bool s_pin_out[PIN_MAX + 1];
+static uint8_t s_pin_level[PIN_MAX + 1];
+static bool s_timer_ready;
+static int64_t s_timer_base;
+static bool s_pwm_on;
+static ledc_channel_t s_pwm_channel;
+
+static bool pin_bad(int32_t pin) {
+    return pin < 0 || pin > PIN_MAX || (pin >= PIN_FLASH_LO && pin <= PIN_FLASH_HI);
+}
+
+static void pin_as_output(int32_t pin) {
+    gpio_config_t io;
+    memset(&io, 0, sizeof(io));
+    io.pin_bit_mask = 1ull << pin;
+    io.mode = GPIO_MODE_INPUT_OUTPUT;
+    io.pull_up_en = GPIO_PULLUP_DISABLE;
+    io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    io.intr_type = GPIO_INTR_DISABLE;
+    gpio_config(&io);
+    s_pin_out[pin] = true;
+}
+
+static void pin_as_input(int32_t pin) {
+    gpio_config_t io;
+    memset(&io, 0, sizeof(io));
+    io.pin_bit_mask = 1ull << pin;
+    io.mode = GPIO_MODE_INPUT;
+    io.pull_up_en = GPIO_PULLUP_DISABLE;
+    io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    io.intr_type = GPIO_INTR_DISABLE;
+    gpio_config(&io);
+    s_pin_out[pin] = false;
+}
+
+static int n_pin_write(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t pin = 0;
+    int32_t level = 0;
+    if (nargs != 2) {
+        return jm_native_fail(st, JM_NE_PARAM, "引脚写需要两个参数：引脚, 电平");
+    }
+    if (jm_value_to_int(args[0], &pin) != 0 || jm_value_to_int(args[1], &level) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "引脚写：参数必须是整数");
+    }
+    if (pin_bad(pin)) {
+        return jm_native_fail(st, JM_NE_PARAM, "引脚范围 0–21（11–17 为片内 Flash 保留）");
+    }
+    if (level != 0 && level != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "电平只能是 0 或 1");
+    }
+    if (!s_pin_out[pin]) {
+        pin_as_output(pin);
+    }
+    gpio_set_level((gpio_num_t)pin, level);
+    s_pin_level[pin] = (uint8_t)level;
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static int n_pin_read(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t pin = 0;
+    if (arg_int(st, args, nargs, &pin, "引脚读需要一个参数：引脚") != 0) {
+        return -1;
+    }
+    if (pin_bad(pin)) {
+        return jm_native_fail(st, JM_NE_PARAM, "引脚范围 0–21（11–17 为片内 Flash 保留）");
+    }
+    if (!s_pin_out[pin]) {
+        pin_as_input(pin);
+    }
+    *out = jm_value_int(gpio_get_level((gpio_num_t)pin));
+    return JM_NATIVE_OK;
+}
+
+static int n_pin_toggle(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t pin = 0;
+    if (arg_int(st, args, nargs, &pin, "引脚翻转需要一个参数：引脚") != 0) {
+        return -1;
+    }
+    if (pin_bad(pin)) {
+        return jm_native_fail(st, JM_NE_PARAM, "引脚范围 0–21（11–17 为片内 Flash 保留）");
+    }
+    if (!s_pin_out[pin]) {
+        pin_as_output(pin);
+    }
+    s_pin_level[pin] = (uint8_t)(s_pin_level[pin] ? 0 : 1);
+    gpio_set_level((gpio_num_t)pin, s_pin_level[pin]);
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static int n_uart_write(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *s = NULL;
+    uint32_t len = 0;
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "串口写需要一个参数：文本");
+    }
+    if (jm_value_text(args[0], &s, &len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "串口写只接受文本");
+    }
+    jm_port_write(s, len);
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static void busy_wait_us(int64_t us) {
+    int64_t until = esp_timer_get_time() + us;
+    while (esp_timer_get_time() < until) {
+    }
+}
+
+static int n_delay(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t ms = 0;
+    if (arg_int(st, args, nargs, &ms, "等待毫秒需要一个参数：毫秒") != 0) {
+        return -1;
+    }
+    if (ms < 0 || ms > 60000) {
+        return jm_native_fail(st, JM_NE_PARAM, "等待毫秒范围 0–60000");
+    }
+    busy_wait_us((int64_t)ms * 1000);
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static int n_timer_init(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)args;
+    if (nargs != 0) {
+        return jm_native_fail(st, JM_NE_PARAM, "定时器初始化不接受参数");
+    }
+    s_timer_base = esp_timer_get_time();
+    s_timer_ready = true;
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static int n_timer_delay(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t ms = 0;
+    if (arg_int(st, args, nargs, &ms, "定时器延时需要一个参数：毫秒") != 0) {
+        return -1;
+    }
+    if (ms < 0 || ms > 60000) {
+        return jm_native_fail(st, JM_NE_PARAM, "定时器延时范围 0–60000");
+    }
+    if (!s_timer_ready) {
+        return jm_native_fail(st, JM_NE_STATE, "定时器未初始化，先调用 定时器初始化()");
+    }
+    busy_wait_us((int64_t)ms * 1000);
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static int n_timer_count(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    if (!s_timer_ready) {
+        *out = jm_value_int(0);
+        return JM_NATIVE_OK;
+    }
+    *out = jm_value_int((int32_t)(esp_timer_get_time() - s_timer_base));
+    return JM_NATIVE_OK;
+}
+
+static int n_pwm_start(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t pin = 0;
+    int32_t freq = 0;
+    int32_t duty = 0;
+    if (nargs != 3) {
+        return jm_native_fail(st, JM_NE_PARAM, "PWM启动需要三个参数：引脚, 频率赫兹, 占空比千分比");
+    }
+    if (jm_value_to_int(args[0], &pin) != 0 || jm_value_to_int(args[1], &freq) != 0 ||
+        jm_value_to_int(args[2], &duty) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "PWM启动：参数必须是整数");
+    }
+    if (pin_bad(pin)) {
+        return jm_native_fail(st, JM_NE_PARAM, "引脚范围 0–21（11–17 为片内 Flash 保留）");
+    }
+    if (freq < 1 || freq > 10000) {
+        return jm_native_fail(st, JM_NE_PARAM, "PWM 频率范围 1–10000 Hz");
+    }
+    if (duty < 0 || duty > 1000) {
+        return jm_native_fail(st, JM_NE_PARAM, "占空比范围 0–1000（千分比）");
+    }
+
+    ledc_timer_config_t tcfg;
+    memset(&tcfg, 0, sizeof(tcfg));
+    tcfg.speed_mode = LEDC_LOW_SPEED_MODE;
+    tcfg.duty_resolution = LEDC_TIMER_10_BIT;
+    tcfg.timer_num = LEDC_TIMER_0;
+    tcfg.freq_hz = (uint32_t)freq;
+    tcfg.clk_cfg = LEDC_AUTO_CLK;
+    if (ledc_timer_config(&tcfg) != ESP_OK) {
+        return jm_native_fail(st, JM_NE_HW, "LEDC 定时器配置失败");
+    }
+
+    s_pwm_channel = (ledc_channel_t)((uint32_t)pin % LEDC_CHANNEL_MAX);
+
+    ledc_channel_config_t ccfg;
+    memset(&ccfg, 0, sizeof(ccfg));
+    ccfg.gpio_num = pin;
+    ccfg.speed_mode = LEDC_LOW_SPEED_MODE;
+    ccfg.channel = s_pwm_channel;
+    ccfg.intr_type = LEDC_INTR_DISABLE;
+    ccfg.timer_sel = LEDC_TIMER_0;
+    ccfg.duty = 0;
+    ccfg.hpoint = 0;
+    if (ledc_channel_config(&ccfg) != ESP_OK) {
+        return jm_native_fail(st, JM_NE_HW, "LEDC 通道配置失败");
+    }
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, s_pwm_channel, (uint32_t)((duty * 1023) / 1000));
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, s_pwm_channel);
+    s_pwm_on = true;
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static int n_pwm_set_duty(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t duty = 0;
+    if (arg_int(st, args, nargs, &duty, "PWM占空比需要一个参数：千分比") != 0) {
+        return -1;
+    }
+    if (duty < 0 || duty > 1000) {
+        return jm_native_fail(st, JM_NE_PARAM, "占空比范围 0–1000（千分比）");
+    }
+    if (!s_pwm_on) {
+        return jm_native_fail(st, JM_NE_STATE, "PWM 未启动，先调用 PWM启动()");
+    }
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, s_pwm_channel, (uint32_t)((duty * 1023) / 1000));
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, s_pwm_channel);
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static int n_pwm_stop(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)args;
+    if (nargs != 0) {
+        return jm_native_fail(st, JM_NE_PARAM, "PWM停止不接受参数");
+    }
+    if (s_pwm_on) {
+        ledc_stop(LEDC_LOW_SPEED_MODE, s_pwm_channel, 0);
+        s_pwm_on = false;
+    }
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+/* ADC：通道 0–4 对应 GPIO0–GPIO4，12 位、12 dB 衰减 */
+static adc_oneshot_unit_handle_t s_adc;
+static bool s_adc_ready;
+
+static int n_adc_init(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)args;
+    if (nargs != 0) {
+        return jm_native_fail(st, JM_NE_PARAM, "ADC初始化不接受参数");
+    }
+    if (!s_adc_ready) {
+        adc_oneshot_unit_init_cfg_t ucfg;
+        memset(&ucfg, 0, sizeof(ucfg));
+        ucfg.unit_id = ADC_UNIT_1;
+        ucfg.ulp_mode = ADC_ULP_MODE_DISABLE;
+        if (adc_oneshot_new_unit(&ucfg, &s_adc) != ESP_OK) {
+            return jm_native_fail(st, JM_NE_HW, "ADC 单元初始化失败");
+        }
+        adc_oneshot_chan_cfg_t ccfg;
+        memset(&ccfg, 0, sizeof(ccfg));
+        ccfg.atten = ADC_ATTEN_DB_12;
+        ccfg.bitwidth = ADC_BITWIDTH_12;
+        for (int ch = 0; ch <= 4; ch++) {
+            adc_oneshot_config_channel(s_adc, (adc_channel_t)ch, &ccfg);
+        }
+        s_adc_ready = true;
+    }
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static int n_adc_read(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t ch = 0;
+    int raw = 0;
+    if (arg_int(st, args, nargs, &ch, "ADC读需要一个参数：通道") != 0) {
+        return -1;
+    }
+    if (ch < 0 || ch > 4) {
+        return jm_native_fail(st, JM_NE_PARAM, "ADC 通道范围 0–4（GPIO0–GPIO4）");
+    }
+    if (!s_adc_ready) {
+        return jm_native_fail(st, JM_NE_STATE, "ADC 未初始化，先调用 ADC初始化()");
+    }
+    if (adc_oneshot_read(s_adc, (adc_channel_t)ch, &raw) != ESP_OK) {
+        return jm_native_fail(st, JM_NE_HW, "ADC 读取失败");
+    }
+    *out = jm_value_int((int32_t)raw);
+    return JM_NATIVE_OK;
+}
+
+/* 总线：I2C（新 master 驱动）与 SPI2 主机 */
+static i2c_master_bus_handle_t s_i2c_bus;
+static uint32_t s_i2c_hz;
+static i2c_master_dev_handle_t s_i2c_dev;
+static uint16_t s_i2c_dev_addr;
+
+static int n_i2c_init(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t scl = 0;
+    int32_t sda = 0;
+    int32_t khz = 0;
+    if (nargs != 3) {
+        return jm_native_fail(st, JM_NE_PARAM, "I2C初始化需要三个参数：SCL引脚, SDA引脚, 速率千赫兹");
+    }
+    if (jm_value_to_int(args[0], &scl) != 0 || jm_value_to_int(args[1], &sda) != 0 ||
+        jm_value_to_int(args[2], &khz) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "I2C初始化：参数必须是整数");
+    }
+    if (pin_bad(scl) || pin_bad(sda) || scl == sda) {
+        return jm_native_fail(st, JM_NE_PARAM, "I2C 引脚范围 0–21 且不能相同");
+    }
+    if (khz < 10 || khz > 400) {
+        return jm_native_fail(st, JM_NE_PARAM, "I2C 速率范围 10–400 千赫兹");
+    }
+    if (s_i2c_bus != NULL) {
+        i2c_del_master_bus(s_i2c_bus);
+        s_i2c_bus = NULL;
+        s_i2c_dev = NULL;
+    }
+    i2c_master_bus_config_t bcfg;
+    memset(&bcfg, 0, sizeof(bcfg));
+    bcfg.i2c_port = I2C_NUM_0;
+    bcfg.sda_io_num = sda;
+    bcfg.scl_io_num = scl;
+    bcfg.clk_source = I2C_CLK_SRC_DEFAULT;
+    bcfg.glitch_ignore_cnt = 7;
+    bcfg.flags.enable_internal_pullup = true;
+    if (i2c_new_master_bus(&bcfg, &s_i2c_bus) != ESP_OK) {
+        s_i2c_bus = NULL;
+        return jm_native_fail(st, JM_NE_HW, "I2C 总线初始化失败");
+    }
+    s_i2c_hz = (uint32_t)khz * 1000u;
+    /* 扫描空地址时驱动会每个地址打一条 probe timeout，纯噪声，关掉这个 tag。 */
+    esp_log_level_set("i2c.master", ESP_LOG_NONE);
+    *out = jm_value_bool(1);
+    return JM_NATIVE_OK;
+}
+
+static int i2c_dev_for(JmStateRef st, int32_t addr) {
+    if (s_i2c_bus == NULL) {
+        jm_native_fail(st, JM_NE_STATE, "I2C 未初始化，先调用 I2C初始化()");
+        return -1;
+    }
+    if (addr < 0 || addr > 127) {
+        jm_native_fail(st, JM_NE_PARAM, "I2C 设备地址范围 0–127");
+        return -1;
+    }
+    if (s_i2c_dev != NULL && s_i2c_dev_addr == (uint16_t)addr) {
+        return 0;
+    }
+    if (s_i2c_dev != NULL) {
+        i2c_master_bus_rm_device(s_i2c_dev);
+        s_i2c_dev = NULL;
+    }
+    i2c_device_config_t dcfg;
+    memset(&dcfg, 0, sizeof(dcfg));
+    dcfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    dcfg.device_address = (uint16_t)addr;
+    dcfg.scl_speed_hz = s_i2c_hz;
+    if (i2c_master_bus_add_device(s_i2c_bus, &dcfg, &s_i2c_dev) != ESP_OK) {
+        s_i2c_dev = NULL;
+        jm_native_fail(st, JM_NE_HW, "I2C 设备挂载失败");
+        return -1;
+    }
+    s_i2c_dev_addr = (uint16_t)addr;
+    return 0;
+}
+
+static int n_i2c_write_block(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    uint8_t buf[6];
+    int32_t addr = 0;
+    int32_t ctrl = 0;
+    uint8_t n;
+
+    if (nargs < 3 || nargs > 8) {
+        return jm_native_fail(st, JM_NE_PARAM, "I2C写块需要 3–8 个参数：地址, 控制字节, 数据…");
+    }
+    if (jm_value_to_int(args[0], &addr) != 0 || jm_value_to_int(args[1], &ctrl) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "I2C写块：地址与控制字节必须是整数");
+    }
+    buf[0] = (uint8_t)ctrl;
+    n = 1;
+    for (uint8_t i = 2; i < nargs; i++) {
+        int32_t v = 0;
+        if (jm_value_to_int(args[i], &v) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "I2C写块：数据必须是整数");
+        }
+        if (v < 0 || v > 255) {
+            return jm_native_fail(st, JM_NE_PARAM, "I2C 数据字节范围 0–255");
+        }
+        buf[n++] = (uint8_t)v;
+    }
+    if (i2c_dev_for(st, addr) != 0) {
+        return -1;
+    }
+    if (i2c_master_transmit(s_i2c_dev, buf, n, 100) != ESP_OK) {
+        return jm_native_fail(st, JM_NE_HW, "I2C 写失败（无应答或总线错误）");
+    }
+    *out = jm_value_bool(1);
+    return JM_NATIVE_OK;
+}
+
+static int n_i2c_write(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    return n_i2c_write_block(st, args, nargs, out);
+}
+
+static int n_i2c_probe(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t addr = 0;
+    if (arg_int(st, args, nargs, &addr, "I2C探测需要一个参数：设备地址") != 0) {
+        return -1;
+    }
+    if (addr < 0 || addr > 127) {
+        return jm_native_fail(st, JM_NE_PARAM, "I2C 设备地址范围 0–127");
+    }
+    if (s_i2c_bus == NULL) {
+        return jm_native_fail(st, JM_NE_STATE, "I2C 未初始化，先调用 I2C初始化()");
+    }
+    *out = jm_value_bool(i2c_master_probe(s_i2c_bus, (uint16_t)addr, 100) == ESP_OK ? 1 : 0);
+    return JM_NATIVE_OK;
+}
+
+static spi_device_handle_t s_spi;
+static bool s_spi_ready;
+
+static int n_spi_init(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t sck = 0;
+    int32_t miso = 0;
+    int32_t mosi = 0;
+    int32_t div = 0;
+    if (nargs != 4) {
+        return jm_native_fail(st, JM_NE_PARAM, "SPI初始化需要四个参数：SCK引脚, MISO引脚, MOSI引脚, 分频");
+    }
+    if (jm_value_to_int(args[0], &sck) != 0 || jm_value_to_int(args[1], &miso) != 0 ||
+        jm_value_to_int(args[2], &mosi) != 0 || jm_value_to_int(args[3], &div) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "SPI初始化：参数必须是整数");
+    }
+    if (pin_bad(sck) || pin_bad(miso) || pin_bad(mosi)) {
+        return jm_native_fail(st, JM_NE_PARAM, "SPI 引脚范围 0–21（11–17 为片内 Flash 保留）");
+    }
+    if (div != 2 && div != 4 && div != 8 && div != 16 && div != 32 && div != 64 && div != 128 &&
+        div != 256) {
+        return jm_native_fail(st, JM_NE_PARAM, "SPI 分频只能是 2/4/8/16/32/64/128/256");
+    }
+    if (s_spi_ready) {
+        spi_bus_remove_device(s_spi);
+        spi_bus_free(SPI2_HOST);
+        s_spi_ready = false;
+    }
+    spi_bus_config_t bcfg;
+    memset(&bcfg, 0, sizeof(bcfg));
+    bcfg.mosi_io_num = mosi;
+    bcfg.miso_io_num = miso;
+    bcfg.sclk_io_num = sck;
+    bcfg.quadwp_io_num = -1;
+    bcfg.quadhd_io_num = -1;
+    bcfg.max_transfer_sz = 16;
+    if (spi_bus_initialize(SPI2_HOST, &bcfg, SPI_DMA_DISABLED) != ESP_OK) {
+        return jm_native_fail(st, JM_NE_HW, "SPI 总线初始化失败");
+    }
+    spi_device_interface_config_t dcfg;
+    memset(&dcfg, 0, sizeof(dcfg));
+    dcfg.clock_speed_hz = 80 * 1000 * 1000 / div;
+    dcfg.mode = 0;
+    dcfg.spics_io_num = -1;
+    dcfg.queue_size = 1;
+    if (spi_bus_add_device(SPI2_HOST, &dcfg, &s_spi) != ESP_OK) {
+        spi_bus_free(SPI2_HOST);
+        return jm_native_fail(st, JM_NE_HW, "SPI 设备挂载失败");
+    }
+    s_spi_ready = true;
+    *out = jm_value_bool(1);
+    return JM_NATIVE_OK;
+}
+
+static int n_spi_transfer(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t v = 0;
+    uint8_t tx[1];
+    uint8_t rx[1] = {0};
+    if (arg_int(st, args, nargs, &v, "SPI收发需要一个参数：数据字节") != 0) {
+        return -1;
+    }
+    if (v < 0 || v > 255) {
+        return jm_native_fail(st, JM_NE_PARAM, "SPI 数据字节范围 0–255");
+    }
+    if (!s_spi_ready) {
+        return jm_native_fail(st, JM_NE_STATE, "SPI 未初始化，先调用 SPI初始化()");
+    }
+    tx[0] = (uint8_t)v;
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length = 8;
+    t.tx_buffer = tx;
+    t.rx_buffer = rx;
+    if (spi_device_polling_transmit(s_spi, &t) != ESP_OK) {
+        return jm_native_fail(st, JM_NE_HW, "SPI 收发失败");
+    }
+    *out = jm_value_int(rx[0]);
+    return JM_NATIVE_OK;
+}
+
+static int n_spi_write_block(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    uint8_t buf[5];
+    if (nargs < 1 || nargs > 5) {
+        return jm_native_fail(st, JM_NE_PARAM, "SPI写块需要 1–5 个参数：数据字节…");
+    }
+    if (!s_spi_ready) {
+        return jm_native_fail(st, JM_NE_STATE, "SPI 未初始化，先调用 SPI初始化()");
+    }
+    for (uint8_t i = 0; i < nargs; i++) {
+        int32_t v = 0;
+        if (jm_value_to_int(args[i], &v) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "SPI写块：数据必须是整数");
+        }
+        if (v < 0 || v > 255) {
+            return jm_native_fail(st, JM_NE_PARAM, "SPI 数据字节范围 0–255");
+        }
+        buf[i] = (uint8_t)v;
+    }
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length = (size_t)nargs * 8u;
+    t.tx_buffer = buf;
+    if (spi_device_polling_transmit(s_spi, &t) != ESP_OK) {
+        return jm_native_fail(st, JM_NE_HW, "SPI 写失败");
+    }
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
 /* ---------------- 登记 ---------------- */
 
 static const JmNativeEntry NET_TABLE[] = {
@@ -712,6 +1262,42 @@ static const JmNativeEntry SYS_TABLE[] = {
     ESP32C3_SYS_TABLE_INIT
 };
 
+/*
+ * 基础外设：名字与参数个数和 compiler/src/native_spec.rs 里的 `引脚/ADC/定时器/总线` 完全一致，
+ * 只是实现换成 ESP32-C3 的驱动。这里手写表项（不用生成宏），因为规格里的表名/C 前缀属于 F103 侧。
+ */
+static const JmNativeEntry GPIO_TABLE[] = {
+    {"引脚写", n_pin_write, 2u, 2u, 0u, 0u},
+    {"引脚读", n_pin_read, 1u, 1u, 0u, 0u},
+    {"引脚翻转", n_pin_toggle, 1u, 1u, 0u, 0u},
+    {"串口写", n_uart_write, 1u, 1u, 0u, 0u},
+    {"等待毫秒", n_delay, 1u, 1u, 0u, 0u},
+};
+
+static const JmNativeEntry ADC_TABLE[] = {
+    {"ADC初始化", n_adc_init, 0u, 0u, 0u, 0u},
+    {"ADC读", n_adc_read, 1u, 1u, 0u, 0u},
+};
+
+static const JmNativeEntry TIMER_TABLE[] = {
+    {"定时器初始化", n_timer_init, 0u, 0u, 0u, 0u},
+    {"定时器延时", n_timer_delay, 1u, 1u, 0u, 0u},
+    {"定时器计数", n_timer_count, 0u, 0u, 0u, 0u},
+    {"PWM启动", n_pwm_start, 3u, 3u, 0u, 0u},
+    {"PWM占空比", n_pwm_set_duty, 1u, 1u, 0u, 0u},
+    {"PWM停止", n_pwm_stop, 0u, 0u, 0u, 0u},
+};
+
+static const JmNativeEntry BUS_TABLE[] = {
+    {"I2C初始化", n_i2c_init, 3u, 3u, 0u, 0u},
+    {"I2C写", n_i2c_write, 3u, 3u, 0u, 0u},
+    {"I2C写块", n_i2c_write_block, 3u, 8u, 0u, 0u},
+    {"I2C探测", n_i2c_probe, 1u, 1u, 0u, 0u},
+    {"SPI初始化", n_spi_init, 4u, 4u, 0u, 0u},
+    {"SPI收发", n_spi_transfer, 1u, 1u, 0u, 0u},
+    {"SPI写块", n_spi_write_block, 1u, 5u, 0u, 0u},
+};
+
 int esp32c3_native_register(void) {
     if (jm_native_register(NET_TABLE, (uint8_t)ESP32C3_NET_ENTRY_COUNT) != 0) {
         return -1;
@@ -720,6 +1306,18 @@ int esp32c3_native_register(void) {
         return -1;
     }
     if (jm_native_register(SYS_TABLE, (uint8_t)ESP32C3_SYS_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(GPIO_TABLE, (uint8_t)(sizeof(GPIO_TABLE) / sizeof(GPIO_TABLE[0]))) != 0) {
+        return -1;
+    }
+    if (jm_native_register(ADC_TABLE, (uint8_t)(sizeof(ADC_TABLE) / sizeof(ADC_TABLE[0]))) != 0) {
+        return -1;
+    }
+    if (jm_native_register(TIMER_TABLE, (uint8_t)(sizeof(TIMER_TABLE) / sizeof(TIMER_TABLE[0]))) != 0) {
+        return -1;
+    }
+    if (jm_native_register(BUS_TABLE, (uint8_t)(sizeof(BUS_TABLE) / sizeof(BUS_TABLE[0]))) != 0) {
         return -1;
     }
     return 0;
