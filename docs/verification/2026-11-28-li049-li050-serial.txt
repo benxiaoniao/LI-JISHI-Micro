@@ -1,0 +1,112 @@
+砾 ESP32-C3 真机验证：MQTT 往返 / OTA 升级 / 断电回滚（2026-11-28）
+
+环境：ESP32-C3（4 MB，DIO 80 MHz），COM6 USB-Serial/JTAG，IDF v5.4.4，双 OTA 分区
+（ota_0 @0x10000 / ota_1 @0x200000，各 0x1F0000）。
+热点名与密码不入库；下面的串口摘录已把 SSID 替换成 <热点>。
+
+================================================================================
+一、MQTT 往返（LI049）
+================================================================================
+固件：board-test 的 MQTT 程序（热点 + broker.emqx.io:1883，主题 li/jishi/verify-1128-9f3a）
+
+砾（LI）运行时 · ESP32-C3（骨架）
+系统时钟: 160000000 Hz
+内嵌程序: 1029 字节
+运行分区: ota_0
+[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级
+
+[砾] 开始执行
+MQTT 验证开始
+I (559) wifi:connected with <热点>, aid = 12, channel 9, 40U, ...
+I (560) wifi:security: WPA2-PSK, phy: bgn, rssi: -11, ...
+I (3722) esp_netif_handlers: sta ip: 192.168.2.90, mask: 255.255.255.0, gw: 192.168.2.1
+已联网: 192.168.2.90
+消息连接: 0
+订阅: 0
+发布: 0
+收到: 来自砾的消息
+MQTT 验证结束
+
+[砾] 程序正常结束
+
+结论：公共 broker 上完成一次「订阅 → 发布 → 收到自己的回环消息」；消息连接/订阅/发布均返回 0。
+
+================================================================================
+二、OTA 升级成功（LI050，A → B）
+================================================================================
+A = 带升级逻辑的程序（打印 OTA-A，从 HTTPS 取 .ota.bin）；
+B = 新版本程序（打印 OTA-B 心跳，启动时由 main 自动确认）。
+
+OTA-A 启动，当前分区: 0
+I (559) wifi:connected with <热点>, ...
+I (3756) esp_netif_handlers: sta ip: 192.168.2.90, ...
+OTA-A: 已联网 192.168.2.90
+I (5062) esp-x509-crt-bundle: Certificate validated (cross-signed copy of a trusted root)
+I (6436) esp_https_ota: Starting OTA...
+I (6437) esp_https_ota: Writing to <ota_1> partition at offset 0x200000
+I (134136) esp_image: segment 5: paddr=003a1c18 vaddr=50000000 size=0001ch (   28) load
+OTA-A: 升级结果 0
+OTA-A: 写入成功，重启到新槽
+rst:0xc (RTC_SW_CPU_RST),boot:0xd (SPI_FAST_FLASH_BOOT)
+I (323) boot: Loaded app from partition at offset 0x200000
+
+砾（LI）运行时 · ESP32-C3（骨架）
+内嵌程序: 239 字节
+运行分区: ota_1
+[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级
+
+[砾] 开始执行
+OTA-B 已启动
+OTA-B 心跳 0
+OTA-B 心跳 1
+OTA-B 心跳 2
+OTA-B 结束（等待复位）
+
+再次复位后仍从 0x200000 启动（自动确认生效）：
+I (307) boot: Loaded app from partition at offset 0x200000
+运行分区: ota_1
+OTA-B 已启动
+
+结论：A 经 HTTPS 下载 1 711 200 B 镜像写入 ota_1，切换启动槽后重启进入 B；
+复位后仍停在 ota_1，说明 main 的自动确认（esp_ota_mark_app_valid_cancel_rollback）生效。
+
+================================================================================
+三、断电回滚（LI050，-NoConfirm 镜像）
+================================================================================
+C = 与 B 同结构但用 `-NoConfirm` 构建，启动后不调用升级确认，保持 pending-verify。
+流程：A 升级到 C → C 启动并打印 → 直接复位（等价断电）→ 应回到 A。
+
+（A 再次升级，写入 ota_1）
+OTA-A: 升级结果 0
+I (212802) wifi:flush txq
+rst:0xc (RTC_SW_CPU_RST),boot:0xd (SPI_FAST_FLASH_BOOT)
+I (322) boot: Loaded app from partition at offset 0x200000
+
+砾（LI）运行时 · ESP32-C3（骨架）
+内嵌程序: 287 字节
+运行分区: ota_1
+OTA-C 已启动（未确认，等待断电回滚）
+OTA-C 心跳 0
+OTA-C 心跳 1
+
+（复位，未做任何确认）
+rst:0x15 (USB_UART_CHIP_RESET),boot:0xd (SPI_FAST_FLASH_BOOT)
+I (324) boot: Loaded app from partition at offset 0x10000
+
+砾（LI）运行时 · ESP32-C3（骨架）
+内嵌程序: 643 字节
+运行分区: ota_0
+OTA-A 启动，当前分区: 0
+
+结论：C 处于 pending-verify 时复位，bootloader 回到 ota_0 的 A，回滚路径成立。
+
+================================================================================
+四、附带修正
+================================================================================
+1) 原生表上限：ESP32-C3 现在登记 9 张表，旧上限 8 导致最后一张（总线）登记失败，串口出现
+   「[原生] 登记失败」；JM_NATIVE_MAX_TABLES 已从 8 提到 12，复测输出为
+   「[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级」。
+2) 明文 HTTP OTA 需要 CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP，否则报
+   「Plain HTTP needs CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP」；本次最终验证走 HTTPS 隧道，
+   该选项仍保留给局域网联调。
+3) 板子在 2.4 GHz 热点上工作（ESP32-C3 不支持 5 GHz），5G SSID 无法连接。

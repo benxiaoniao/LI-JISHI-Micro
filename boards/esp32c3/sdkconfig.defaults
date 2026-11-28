@@ -11,6 +11,9 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # OTA 回滚：新固件首次启动是 pending-verify，应用确认后才算有效；
 # 未确认就复位，bootloader 会回到旧槽（LI050 的断电回滚验收靠这条）。
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# 允许明文 http:// 的 OTA（局域网联调与自建静态服务）；生产应改 https 或加签名。
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
 # 1 kHz 节拍，和 JMK 的 1 ms 时基对齐。
 CONFIG_FREERTOS_HZ=1000
 

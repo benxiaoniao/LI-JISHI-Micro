@@ -114,6 +114,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 
 - 板级在 `boards\esp32c3`（ESP-IDF 工程，`boards\esp32c3\main` 内是端口、原生表和 `app_main`）。
 - 控制台走芯片内置 USB-Serial/JTAG：插 Type-C 后电脑上出现的那个串口，波特率随便写（USB 虚拟串口）。
+- Wi-Fi 只支持 **2.4 GHz**：5G SSID 连不上，联调请用 2.4G 热点。
 - 时基用 `esp_timer`，延时/让出直接交 FreeRTOS；不移植 JMK 的 Cortex-M 切换汇编。
 - 原生模块：`网络`（扫描/连接/状态/地址/HTTP GET/断开）、`蓝牙`（BLE 广播 + GATT 读写与通知）、
   `系统`（延时毫秒、毫秒计数、微秒计数）。规格在 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)，头文件与语言卡同源生成。
@@ -127,9 +128,11 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   构建同时产出 `jishi_esp32c3.ota.bin` 与 `ota.json`（长度、sha256）；`导入 升级` 用 `升级网址` 下载镜像、
   `升级重启` 生效、`升级回滚` 回旧槽。断电回滚用 `-NoConfirm` 构建（镜像保持 pending-verify，复位即回滚）。
   示例 `examples\board\OTA实验.jsh`、`examples\board\OTA回滚.jsh`。
+  上板实测（2026-11-28）：A（ota_0）经 HTTPS 升级到 ota_1 并固定；`-NoConfirm` 镜像复位后回滚到 ota_0，
+  串口摘录见 [docs/verification/2026-11-28-li049-li050-serial.txt](docs/verification/2026-11-28-li049-li050-serial.txt)。
 - 板上性能基线（LI046）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载；
   160 MHz 单核 RISC-V 实测 循环 30 万次 2.54 s、fib(23) 0.84 s、类 10 万次方法调用 1.53 s（约 1.6–2.0 MIPS），详见 [docs/性能基准.md](docs/性能基准.md) §4.1。
-- 体积基线（LI048 起，LI050 更新）：`外设自检` 应用镜像 **1 711 840 B / 2 031 616 B 单槽（84.26%，每槽 0x1F0000）**，
+- 体积基线（LI048 起，LI050 更新）：`外设自检` 应用镜像 **1 711 440 B / 2 031 616 B 单槽（84.24%，每槽 0x1F0000）**，
   静态 RAM **76 156 B**（.dram0.data 13 916 + .dram0.bss 62 240，片内 400 KB 由 IDF 动态分配）；
   基线入库在 `tools\size-baseline\esp32c3.json`，对比命令 `tools\size-report.ps1 -Board esp32c3`。
   MQTT + TLS 让镜像比 LI048 的 1 462 640 B 增加约 196 KB，OTA（esp_https_ota）再加约 49 KB。
