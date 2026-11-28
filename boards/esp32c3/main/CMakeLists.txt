@@ -37,5 +37,8 @@ idf_component_register(
         esp_event
         nvs_flash
         lwip
+        mqtt
+        esp-tls
+        mbedtls
         bt
 )

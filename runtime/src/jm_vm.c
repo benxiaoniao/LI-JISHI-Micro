@@ -1952,10 +1952,19 @@ int jm_execute(JmState *st) {
             POP_V(val);
             POP_V(idx);
             POP_V(obj);
+            /* 字典按键存储并接管键的引用：这里把弹栈的这份再 retain 一次交给字典，
+               调用结束后再释放弹栈的那份。列表下标是整数，没有引用计数。 */
+            int dict_key = (JM_TAG(obj) == JM_TAG_HEAP) && (jm_obj(obj)->type == JM_T_DICT);
+            if (dict_key) {
+                jm_retain(idx);
+            }
             int rc = jm_setitem(st, obj, idx, val);
             jm_release(obj);
             jm_release(idx);
             if (rc) {
+                if (dict_key) {
+                    jm_release(idx);
+                }
                 jm_release(val);
                 goto fault;
             }

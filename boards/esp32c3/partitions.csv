@@ -1,0 +1,10 @@
+# 砾（LI）ESP32-C3 分区表：4 MB Flash，单应用 3 MB
+#
+# 为什么不用 IDF 默认的「单应用大分区」（1.5 MB）：LI049 接 mqtts（mbedtls）后
+# 镜像会到约 1.6 MB，1.5 MB 分区放不下。这里把应用放大到 3 MB，仍留
+# nvs（24 KB）与 phy_init（4 KB）。双 OTA 分区与回滚留给 LI050。
+#
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x300000,

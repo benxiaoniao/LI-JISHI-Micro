@@ -1,11 +1,13 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <stdbool.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -13,7 +15,9 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "esp_crt_bundle.h"
 #include "nvs_flash.h"
+#include "mqtt_client.h"
 
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
@@ -278,62 +282,86 @@ static int n_net_ip(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *
     return make_text(st, buf, (uint32_t)strlen(buf), out);
 }
 
-/* 极简 HTTP/1.0 GET：只取响应体前 max 字节，不做分块解码与重定向。 */
-static int n_net_http_get(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
-    const char *url = NULL;
-    uint32_t url_len = 0;
-    int32_t max_bytes = 0;
-    static char rx[3072];
+/* 极简 HTTP 客户端：HTTP/1.1 GET（Connection: close），支持 chunked、超时与重试。 */
+#define HTTP_RX_MAX             8192
+#define HTTP_BODY_MAX           512
+#define HTTP_TIMEOUT_DEFAULT_MS 8000
 
-    if (nargs != 2) {
-        return jm_native_fail(st, JM_NE_PARAM, "网络获取需要两个参数：网址, 最大字节");
-    }
-    if (jm_value_text(args[0], &url, &url_len) != 0) {
-        return jm_native_fail(st, JM_NE_TYPE, "网络获取的网址必须是文本");
-    }
-    if (jm_value_to_int(args[1], &max_bytes) != 0) {
-        return jm_native_fail(st, JM_NE_TYPE, "网络获取的最大字节必须是整数");
-    }
-    if (max_bytes < 1 || max_bytes > 512) {
-        return jm_native_fail(st, JM_NE_PARAM, "最大字节范围 1–512");
-    }
-    if (!s_got_ip) {
-        return make_text(st, "", 0, out);
-    }
-
-    /* 解析 http://主机[:端口]/路径 */
-    const char *p = url;
-    if (url_len < 7 || strncmp(p, "http://", 7) != 0) {
-        return jm_native_fail(st, JM_NE_PARAM, "只支持 http:// 网址");
-    }
-    p += 7;
-
-    char host[64];
-    char path[128];
-    uint32_t host_len = 0;
-    while (p[host_len] != '\0' && p[host_len] != '/' && p[host_len] != ':' &&
-           host_len < sizeof(host) - 1) {
-        host[host_len] = p[host_len];
-        host_len++;
-    }
-    host[host_len] = '\0';
-    if (host_len == 0) {
-        return jm_native_fail(st, JM_NE_PARAM, "网址缺少主机名");
-    }
-
-    uint16_t port = 80;
-    if (p[host_len] == ':') {
-        port = (uint16_t)atoi(p + host_len + 1);
-        while (p[host_len] != '\0' && p[host_len] != '/') {
-            host_len++;
+/* 把 chunked 编码的正文解出来；返回解码后的字节数。 */
+static int http_decode_chunked(const char *in, int in_len, char *out, int out_cap) {
+    int i = 0;
+    int o = 0;
+    while (i < in_len) {
+        int size = 0;
+        int digits = 0;
+        while (i < in_len) {
+            char c = in[i];
+            int v;
+            if (c >= '0' && c <= '9') {
+                v = c - '0';
+            } else if (c >= 'a' && c <= 'f') {
+                v = c - 'a' + 10;
+            } else if (c >= 'A' && c <= 'F') {
+                v = c - 'A' + 10;
+            } else {
+                break;
+            }
+            size = size * 16 + v;
+            digits++;
+            i++;
+        }
+        if (digits == 0) {
+            break;
+        }
+        while (i < in_len && in[i] != '\n') {
+            i++; /* 跳过块扩展（;xxx）与 \r */
+        }
+        i++;
+        if (size == 0) {
+            break;
+        }
+        int take = size;
+        if (take > in_len - i) {
+            take = in_len - i;
+        }
+        for (int k = 0; k < take && o < out_cap; k++) {
+            out[o++] = in[i + k];
+        }
+        i += take;
+        if (i < in_len && in[i] == '\r') {
+            i++;
+        }
+        if (i < in_len && in[i] == '\n') {
+            i++;
         }
     }
-    if (p[host_len] == '/') {
-        snprintf(path, sizeof(path), "%s", p + host_len);
-    } else {
-        snprintf(path, sizeof(path), "/");
-    }
+    return o;
+}
 
+/* 头部里是否声明了 Transfer-Encoding: chunked（大小写不敏感）。 */
+static bool http_header_has_chunked(const char *rx, const char *hdr_end) {
+    for (const char *q = rx; q + 18 <= hdr_end; q++) {
+        if (strncasecmp(q, "transfer-encoding:", 18) != 0) {
+            continue;
+        }
+        const char *e = q;
+        while (e < hdr_end && *e != '\r') {
+            e++;
+        }
+        for (const char *r = q; r + 7 <= e; r++) {
+            if (strncasecmp(r, "chunked", 7) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+/* 一次完整请求；返回正文字节数（0 = 失败或空响应）。 */
+static int http_once(const char *host, uint16_t port, const char *path,
+                     int timeout_ms, char *out, int out_cap) {
+    static char rx[HTTP_RX_MAX];
     struct addrinfo hints;
     struct addrinfo *res = NULL;
     memset(&hints, 0, sizeof(hints));
@@ -342,33 +370,32 @@ static int n_net_http_get(JmStateRef st, const JmValue *args, uint8_t nargs, JmV
     char port_str[8];
     snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
     if (getaddrinfo(host, port_str, &hints, &res) != 0 || res == NULL) {
-        return make_text(st, "", 0, out);
+        return 0;
     }
-
     int sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (sock < 0) {
         freeaddrinfo(res);
-        return make_text(st, "", 0, out);
+        return 0;
     }
     struct timeval tv;
-    tv.tv_sec = 5;
-    tv.tv_usec = 0;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-
     if (connect(sock, res->ai_addr, res->ai_addrlen) != 0) {
         close(sock);
         freeaddrinfo(res);
-        return make_text(st, "", 0, out);
+        return 0;
     }
     freeaddrinfo(res);
 
     char req[192];
     int req_len = snprintf(req, sizeof(req),
-                           "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", path, host);
+                           "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                           path, host);
     if (send(sock, req, (size_t)req_len, 0) < 0) {
         close(sock);
-        return make_text(st, "", 0, out);
+        return 0;
     }
 
     int total = 0;
@@ -382,13 +409,143 @@ static int n_net_http_get(JmStateRef st, const JmValue *args, uint8_t nargs, JmV
     close(sock);
     rx[total] = '\0';
 
-    char *body = strstr(rx, "\r\n\r\n");
-    body = (body != NULL) ? body + 4 : rx;
-    uint32_t body_len = (uint32_t)(total - (int)(body - rx));
-    if (body_len > (uint32_t)max_bytes) {
-        body_len = (uint32_t)max_bytes;
+    const char *hdr_end = strstr(rx, "\r\n\r\n");
+    const char *body = (hdr_end != NULL) ? hdr_end + 4 : rx;
+    int body_len = total - (int)(body - rx);
+    if (body_len < 0) {
+        body_len = 0;
     }
-    return make_text(st, body, body_len, out);
+    if (http_header_has_chunked(rx, hdr_end != NULL ? hdr_end : rx + total)) {
+        return http_decode_chunked(body, body_len, out, out_cap);
+    }
+    if (body_len > out_cap) {
+        body_len = out_cap;
+    }
+    if (body_len > 0) {
+        memcpy(out, body, (size_t)body_len);
+    }
+    return body_len;
+}
+
+/* 解析 http://主机[:端口]/路径 并按需重试；返回正文长度，-1 表示网址不合法。 */
+static int http_fetch(const char *url, uint32_t url_len, int max_bytes,
+                      int timeout_ms, int retries, char *out) {
+    const char *p = url;
+    if (url_len < 7 || strncmp(p, "http://", 7) != 0) {
+        return -1;
+    }
+    p += 7;
+
+    char host[64];
+    char path[128];
+    uint32_t host_len = 0;
+    while (p[host_len] != '\0' && p[host_len] != '/' && p[host_len] != ':' &&
+           host_len < sizeof(host) - 1) {
+        host[host_len] = p[host_len];
+        host_len++;
+    }
+    host[host_len] = '\0';
+    if (host_len == 0) {
+        return -1;
+    }
+
+    uint16_t port = 80;
+    if (p[host_len] == ':') {
+        port = (uint16_t)atoi(p + host_len + 1);
+        while (p[host_len] != '\0' && p[host_len] != '/') {
+            host_len++;
+        }
+    }
+    if (p[host_len] == '/') {
+        snprintf(path, sizeof(path), "%s", p + host_len);
+    } else {
+        snprintf(path, sizeof(path), "%s", "/");
+    }
+
+    int attempts = retries + 1;
+    if (attempts < 1) {
+        attempts = 1;
+    }
+    if (attempts > 4) {
+        attempts = 4;
+    }
+    int got = 0;
+    for (int a = 0; a < attempts; a++) {
+        got = http_once(host, port, path, timeout_ms, out, max_bytes);
+        if (got > 0) {
+            break;
+        }
+    }
+    return got;
+}
+
+static int n_net_http_get(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *url = NULL;
+    uint32_t url_len = 0;
+    int32_t max_bytes = 0;
+    static char body[HTTP_BODY_MAX + 1];
+
+    if (nargs != 2) {
+        return jm_native_fail(st, JM_NE_PARAM, "网络获取需要两个参数：网址, 最大字节");
+    }
+    if (jm_value_text(args[0], &url, &url_len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "网络获取的网址必须是文本");
+    }
+    if (jm_value_to_int(args[1], &max_bytes) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "网络获取的最大字节必须是整数");
+    }
+    if (max_bytes < 1 || max_bytes > HTTP_BODY_MAX) {
+        return jm_native_fail(st, JM_NE_PARAM, "最大字节范围 1–512");
+    }
+    if (!s_got_ip) {
+        return make_text(st, "", 0, out);
+    }
+    int n = http_fetch(url, url_len, max_bytes, HTTP_TIMEOUT_DEFAULT_MS, 0, body);
+    if (n < 0) {
+        return jm_native_fail(st, JM_NE_PARAM, "只支持 http:// 网址");
+    }
+    return make_text(st, body, (uint32_t)n, out);
+}
+
+static int n_net_http_request(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *url = NULL;
+    uint32_t url_len = 0;
+    int32_t max_bytes = 0;
+    int32_t timeout_ms = 0;
+    int32_t retries = 0;
+    static char body[HTTP_BODY_MAX + 1];
+
+    if (nargs != 4) {
+        return jm_native_fail(st, JM_NE_PARAM,
+                              "网络请求需要四个参数：网址, 最大字节, 超时毫秒, 重试次数");
+    }
+    if (jm_value_text(args[0], &url, &url_len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "网络请求的网址必须是文本");
+    }
+    if (jm_value_to_int(args[1], &max_bytes) != 0 || jm_value_to_int(args[2], &timeout_ms) != 0 ||
+        jm_value_to_int(args[3], &retries) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "网络请求的后三个参数必须是整数");
+    }
+    if (max_bytes < 1 || max_bytes > HTTP_BODY_MAX) {
+        return jm_native_fail(st, JM_NE_PARAM, "最大字节范围 1–512");
+    }
+    if (timeout_ms == 0) {
+        timeout_ms = HTTP_TIMEOUT_DEFAULT_MS;
+    }
+    if (timeout_ms < 500 || timeout_ms > 30000) {
+        return jm_native_fail(st, JM_NE_PARAM, "超时范围 500–30000 毫秒（0 = 8000）");
+    }
+    if (retries < 0 || retries > 3) {
+        return jm_native_fail(st, JM_NE_PARAM, "重试次数范围 0–3");
+    }
+    if (!s_got_ip) {
+        return make_text(st, "", 0, out);
+    }
+    int n = http_fetch(url, url_len, max_bytes, timeout_ms, retries, body);
+    if (n < 0) {
+        return jm_native_fail(st, JM_NE_PARAM, "只支持 http:// 网址");
+    }
+    return make_text(st, body, (uint32_t)n, out);
 }
 
 static int n_net_disconnect(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
@@ -399,6 +556,230 @@ static int n_net_disconnect(JmStateRef st, const JmValue *args, uint8_t nargs, J
         esp_wifi_disconnect();
         s_got_ip = false;
     }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+/* ---------------- MQTT（esp-mqtt，mqtt:// 与 mqtts://） ---------------- */
+
+#define MQTT_TEXT_MAX  256
+#define MQTT_TOPIC_MAX 64
+#define MQTT_URI_MAX   128
+#define MQTT_ID_MAX    32
+
+static esp_mqtt_client_handle_t s_mqtt;
+static volatile bool s_mqtt_connected;
+static char s_mqtt_uri[MQTT_URI_MAX];
+static char s_mqtt_id[MQTT_ID_MAX];
+static char s_mqtt_topic[MQTT_TOPIC_MAX];
+static char s_mqtt_msg[MQTT_TEXT_MAX];
+static volatile int s_mqtt_msg_len;
+static SemaphoreHandle_t s_mqtt_sem;
+static portMUX_TYPE s_mqtt_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id,
+                               void *event_data) {
+    (void)handler_args;
+    (void)base;
+    esp_mqtt_event_handle_t ev = (esp_mqtt_event_handle_t)event_data;
+    switch ((esp_mqtt_event_id_t)event_id) {
+    case MQTT_EVENT_CONNECTED:
+        s_mqtt_connected = true;
+        if (s_mqtt_topic[0] != '\0') {
+            esp_mqtt_client_subscribe(ev->client, s_mqtt_topic, 1);
+        }
+        break;
+    case MQTT_EVENT_DISCONNECTED:
+        s_mqtt_connected = false;
+        break;
+    case MQTT_EVENT_DATA: {
+        if (ev->current_data_offset == 0) {
+            s_mqtt_msg_len = 0;
+        }
+        int room = MQTT_TEXT_MAX - s_mqtt_msg_len;
+        int take = ev->data_len < room ? ev->data_len : room;
+        if (take > 0) {
+            memcpy(s_mqtt_msg + s_mqtt_msg_len, ev->data, (size_t)take);
+            s_mqtt_msg_len += take;
+        }
+        if (ev->current_data_offset + ev->data_len >= ev->total_data_len && s_mqtt_sem != NULL) {
+            xSemaphoreGive(s_mqtt_sem);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static int n_mqtt_connect(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *uri = NULL;
+    const char *id = NULL;
+    uint32_t uri_len = 0;
+    uint32_t id_len = 0;
+
+    if (nargs != 2) {
+        return jm_native_fail(st, JM_NE_PARAM, "消息连接需要两个参数：地址, 客户端编号");
+    }
+    if (jm_value_text(args[0], &uri, &uri_len) != 0 || jm_value_text(args[1], &id, &id_len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "消息连接的参数必须是文本");
+    }
+    if (uri_len < 10 || uri_len >= MQTT_URI_MAX || id_len == 0 || id_len >= MQTT_ID_MAX) {
+        return jm_native_fail(st, JM_NE_PARAM, "地址 10–127 字节，客户端编号 1–31 字节");
+    }
+    if (strncmp(uri, "mqtt://", 7) != 0 && strncmp(uri, "mqtts://", 8) != 0) {
+        return jm_native_fail(st, JM_NE_PARAM, "只支持 mqtt:// 或 mqtts:// 地址");
+    }
+    if (s_mqtt != NULL) {
+        *out = jm_value_int(1);
+        return JM_NATIVE_OK;
+    }
+    if (!s_got_ip) {
+        *out = jm_value_int(4);
+        return JM_NATIVE_OK;
+    }
+    if (s_mqtt_sem == NULL) {
+        s_mqtt_sem = xSemaphoreCreateBinary();
+        if (s_mqtt_sem == NULL) {
+            return jm_native_fail(st, JM_NE_NOMEM, "MQTT 信号量创建失败");
+        }
+    }
+    memcpy(s_mqtt_uri, uri, uri_len);
+    s_mqtt_uri[uri_len] = '\0';
+    memcpy(s_mqtt_id, id, id_len);
+    s_mqtt_id[id_len] = '\0';
+    s_mqtt_msg_len = 0;
+    s_mqtt_topic[0] = '\0';
+
+    esp_mqtt_client_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.broker.address.uri = s_mqtt_uri;
+    cfg.credentials.client_id = s_mqtt_id;
+    cfg.session.keepalive = 60;
+    cfg.network.reconnect_timeout_ms = 5000;
+    cfg.task.stack_size = 6144;
+    if (strncmp(uri, "mqtts://", 8) == 0) {
+        cfg.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
+    }
+    s_mqtt = esp_mqtt_client_init(&cfg);
+    if (s_mqtt == NULL) {
+        *out = jm_value_int(3);
+        return JM_NATIVE_OK;
+    }
+    esp_mqtt_client_register_event(s_mqtt, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
+    if (esp_mqtt_client_start(s_mqtt) != ESP_OK) {
+        esp_mqtt_client_destroy(s_mqtt);
+        s_mqtt = NULL;
+        *out = jm_value_int(3);
+        return JM_NATIVE_OK;
+    }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_mqtt_status(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_bool(s_mqtt != NULL && s_mqtt_connected);
+    return JM_NATIVE_OK;
+}
+
+static int n_mqtt_subscribe(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *topic = NULL;
+    uint32_t topic_len = 0;
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "消息订阅需要一个参数：主题");
+    }
+    if (jm_value_text(args[0], &topic, &topic_len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "消息订阅的主题必须是文本");
+    }
+    if (topic_len == 0 || topic_len >= MQTT_TOPIC_MAX) {
+        return jm_native_fail(st, JM_NE_PARAM, "主题 1–63 字节");
+    }
+    if (s_mqtt == NULL) {
+        *out = jm_value_int(2);
+        return JM_NATIVE_OK;
+    }
+    memcpy(s_mqtt_topic, topic, topic_len);
+    s_mqtt_topic[topic_len] = '\0';
+    if (s_mqtt_connected) {
+        esp_mqtt_client_subscribe(s_mqtt, s_mqtt_topic, 1);
+    }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_mqtt_receive(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t timeout_ms = 0;
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "消息接收需要一个参数：超时毫秒");
+    }
+    if (jm_value_to_int(args[0], &timeout_ms) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "消息接收的超时必须是整数");
+    }
+    if (timeout_ms < 0 || timeout_ms > 60000) {
+        return jm_native_fail(st, JM_NE_PARAM, "超时范围 0–60000 毫秒");
+    }
+    if (s_mqtt == NULL || s_mqtt_sem == NULL) {
+        return make_text(st, "", 0, out);
+    }
+    TickType_t ticks = (timeout_ms == 0) ? 0 : pdMS_TO_TICKS((uint32_t)timeout_ms);
+    if (xSemaphoreTake(s_mqtt_sem, ticks) != pdTRUE) {
+        return make_text(st, "", 0, out);
+    }
+    portENTER_CRITICAL(&s_mqtt_mux);
+    int len = s_mqtt_msg_len;
+    s_mqtt_msg_len = 0;
+    portEXIT_CRITICAL(&s_mqtt_mux);
+    return make_text(st, s_mqtt_msg, (uint32_t)len, out);
+}
+
+static int n_mqtt_publish(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *topic = NULL;
+    const char *text = NULL;
+    uint32_t topic_len = 0;
+    uint32_t text_len = 0;
+    if (nargs != 2) {
+        return jm_native_fail(st, JM_NE_PARAM, "消息发布需要两个参数：主题, 正文");
+    }
+    if (jm_value_text(args[0], &topic, &topic_len) != 0 || jm_value_text(args[1], &text, &text_len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "消息发布的参数必须是文本");
+    }
+    if (topic_len == 0 || topic_len >= MQTT_TOPIC_MAX) {
+        return jm_native_fail(st, JM_NE_PARAM, "主题 1–63 字节");
+    }
+    if (text_len > MQTT_TEXT_MAX) {
+        return jm_native_fail(st, JM_NE_PARAM, "正文最多 256 字节");
+    }
+    if (s_mqtt == NULL) {
+        *out = jm_value_int(2);
+        return JM_NATIVE_OK;
+    }
+    if (!s_mqtt_connected) {
+        *out = jm_value_int(1);
+        return JM_NATIVE_OK;
+    }
+    char topic_buf[MQTT_TOPIC_MAX];
+    memcpy(topic_buf, topic, topic_len);
+    topic_buf[topic_len] = '\0';
+    int mid = esp_mqtt_client_publish(s_mqtt, topic_buf, text, (int)text_len, 1, 0);
+    *out = jm_value_int(mid < 0 ? 3 : 0);
+    return JM_NATIVE_OK;
+}
+
+static int n_mqtt_disconnect(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    if (s_mqtt != NULL) {
+        esp_mqtt_client_stop(s_mqtt);
+        esp_mqtt_client_destroy(s_mqtt);
+        s_mqtt = NULL;
+    }
+    s_mqtt_connected = false;
+    s_mqtt_topic[0] = '\0';
+    s_mqtt_msg_len = 0;
     *out = jm_value_int(0);
     return JM_NATIVE_OK;
 }
@@ -1262,6 +1643,10 @@ static const JmNativeEntry SYS_TABLE[] = {
     ESP32C3_SYS_TABLE_INIT
 };
 
+static const JmNativeEntry MQTT_TABLE[] = {
+    ESP32C3_MQTT_TABLE_INIT
+};
+
 /*
  * 基础外设：名字与参数个数和 compiler/src/native_spec.rs 里的 `引脚/ADC/定时器/总线` 完全一致，
  * 只是实现换成 ESP32-C3 的驱动。这里手写表项（不用生成宏），因为规格里的表名/C 前缀属于 F103 侧。
@@ -1306,6 +1691,9 @@ int esp32c3_native_register(void) {
         return -1;
     }
     if (jm_native_register(SYS_TABLE, (uint8_t)ESP32C3_SYS_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(MQTT_TABLE, (uint8_t)ESP32C3_MQTT_ENTRY_COUNT) != 0) {
         return -1;
     }
     if (jm_native_register(GPIO_TABLE, (uint8_t)(sizeof(GPIO_TABLE) / sizeof(GPIO_TABLE[0]))) != 0) {

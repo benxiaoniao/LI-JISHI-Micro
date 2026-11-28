@@ -809,6 +809,55 @@ try {
         ($installOk -and ($r.code -eq 0) -and ($out -eq "[2, 4, 6, 8, 10]`n15`n假 真")) `
         ($io + $r.out + "`n实际输出：" + $out)
 
+    # ---------- 17b-2. 标准库/JSON 源码包（LI049） ----------
+    $jsonApp = Join-Path $root "examples/packages/JSON应用"
+    $jsonJmb = Join-Path $sandbox "JSON示例.jmb"
+    $o = (& $micc pack --目录 $jsonApp -o $jsonJmb 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    $out = Run-Jmb $jsonJmb
+    $expectJson = @(
+        "顶层类型: 字典",
+        "名字: 砾 版本: 2",
+        "标签数: 2",
+        "标签: 单片机 中文",
+        "启用: 真 备注类型: 空",
+        "比例: 1.25",
+        '再编码: {"名字":"砾","版本":2,"标签":["单片机","中文"],"启用":true,"备注":null,"比例":1.25}',
+        "转义后长度: 11",
+        "行一",
+        "行二`t制表 你好",
+        '编码转义: "行一\n行二\t制表 \"引号\" \\反斜杠"',
+        "捕获: JSON 解析失败：这里需要一个值（位置 6）",
+        "JSON 示例结束"
+    ) -join "`n"
+    Check "标准库/JSON：示例包打包并运行" (($code -eq 0) -and ($out -eq $expectJson)) ($o + "`n实际输出：" + $out)
+
+    $jsonUse = Join-Path $sandbox "JSON安装"
+    $jsonPath = (Join-Path $root "标准库/JSON") -replace '\\', '/'
+    $toml = @"
+[包]
+名字 = "JSON安装"
+版本 = "1.0.0"
+入口 = "主.jsh"
+
+[依赖]
+JSON = { 路径 = "$jsonPath", 版本 = "^0.1.0" }
+"@
+    $src = @"
+令 值 = JSON.解码("\{\"甲\": [1, 2.5, true, null]\}")
+打印(类型(值), 长度(值["甲"]))
+打印(值["甲"][1], 值["甲"][2], 类型(值["甲"][3]))
+打印(JSON.编码(值))
+"@
+    New-Pkg $jsonUse $toml $src
+    $io = (& $micc install --目录 $jsonUse 2>&1 | Out-String)
+    $installOk = ($LASTEXITCODE -eq 0) -and (Test-Path (Join-Path $jsonUse ".砾/锁.toml"))
+    $r = Invoke-Pack $jsonUse -Offline
+    $out = Run-Jmb (Join-Path $jsonUse "JSON安装.jmb")
+    Check "标准库/JSON：install 后离线打包可运行" `
+        ($installOk -and ($r.code -eq 0) -and ($out -eq "字典 4`n2.5 真 空`n{""甲"":[1,2.5,true,null]}")) `
+        ($io + $r.out + "`n实际输出：" + $out)
+
     # ---------- 17c. 包内多文件模块（LI036） ----------
     $multiApp = Join-Path $root "examples/packages/多文件应用"
     $multiJmb = Join-Path $sandbox "多文件示例.jmb"

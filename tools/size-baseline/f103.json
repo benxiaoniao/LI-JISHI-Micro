@@ -4,7 +4,7 @@
     "generated":  "2026-11-28",
     "label":  "类示例",
     "flash":  {
-                  "used":  55500,
+                  "used":  55488,
                   "limit":  65536
               },
     "ram":  {
@@ -18,20 +18,20 @@
                      ".ARM.attributes":  47,
                      ".data":  16,
                      ".isr_vector":  236,
-                     ".debug_line":  68221,
-                     ".debug_str":  8875,
+                     ".debug_line":  68218,
+                     ".debug_str":  8884,
                      ".debug_frame":  8720,
-                     ".debug_loclists":  84175,
-                     ".debug_info":  109633,
+                     ".debug_loclists":  84139,
+                     ".debug_info":  109704,
                      ".comment":  57,
                      ".debug_aranges":  2208,
                      ".debug_line_str":  394,
-                     ".text":  55240,
-                     ".debug_rnglists":  8044,
+                     ".text":  55228,
+                     ".debug_rnglists":  8068,
                      ".bss":  17396
                  },
     "text":  {
-                 "code":  41174,
+                 "code":  41162,
                  "rodata":  13652,
                  "other":  414,
                  "app_jmb":  959
@@ -47,7 +47,7 @@
                     "boards/f103/startup_stm32f103c8.s":  64,
                     "boards/f103/main.c":  1000,
                     "runtime/src/jm_builtin.c":  8784,
-                    "runtime/src/jm_vm.c":  14584,
+                    "runtime/src/jm_vm.c":  14572,
                     "runtime/src/jm_heap.c":  1458,
                     "runtime/src/jm_native.c":  644,
                     "boards/common/jmk.c":  3236,

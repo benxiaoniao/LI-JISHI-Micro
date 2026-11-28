@@ -115,12 +115,12 @@
 
 #endif /* F103_BUS_TABLE_H */
 
-/* 原生表 esp32c3_net：8 项 */
+/* 原生表 esp32c3_net：9 项 */
 #ifndef ESP32C3_NET_TABLE_H
 #define ESP32C3_NET_TABLE_H
 
 #define ESP32C3_NET_TABLE_NAME "esp32c3_net"
-#define ESP32C3_NET_ENTRY_COUNT 8u
+#define ESP32C3_NET_ENTRY_COUNT 9u
 
 /* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
 #define ESP32C3_NET_TABLE_INIT \
@@ -131,6 +131,7 @@
     {"网络状态", n_net_status, 0u, 0u, 0u, 0u}, \
     {"网络地址", n_net_ip, 0u, 0u, 0u, 0u}, \
     {"网络获取", n_net_http_get, 2u, 2u, 0u, 0u}, \
+    {"网络请求", n_net_http_request, 4u, 4u, 0u, 0u}, \
     {"网络断开", n_net_disconnect, 0u, 0u, 0u, 0u}
 
 #endif /* ESP32C3_NET_TABLE_H */
@@ -166,4 +167,22 @@
     {"微秒计数", n_sys_micros, 0u, 0u, 0u, 0u}
 
 #endif /* ESP32C3_SYS_TABLE_H */
+
+/* 原生表 esp32c3_mqtt：6 项 */
+#ifndef ESP32C3_MQTT_TABLE_H
+#define ESP32C3_MQTT_TABLE_H
+
+#define ESP32C3_MQTT_TABLE_NAME "esp32c3_mqtt"
+#define ESP32C3_MQTT_ENTRY_COUNT 6u
+
+/* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
+#define ESP32C3_MQTT_TABLE_INIT \
+    {"消息连接", n_mqtt_connect, 2u, 2u, 0u, 0u}, \
+    {"消息状态", n_mqtt_status, 0u, 0u, 0u, 0u}, \
+    {"消息订阅", n_mqtt_subscribe, 1u, 1u, 0u, 0u}, \
+    {"消息接收", n_mqtt_receive, 1u, 1u, 0u, 0u}, \
+    {"消息发布", n_mqtt_publish, 2u, 2u, 0u, 0u}, \
+    {"消息断开", n_mqtt_disconnect, 0u, 0u, 0u, 0u}
+
+#endif /* ESP32C3_MQTT_TABLE_H */
 
