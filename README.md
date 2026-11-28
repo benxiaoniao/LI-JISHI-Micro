@@ -138,7 +138,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 - 休眠语义（LI052）：`休眠毫秒` 是 light sleep（RAM/VM 保留，定时唤醒），`深睡秒` 是 deep sleep
   （RAM 不保留，唤醒等价于复位，函数不返回）。只承诺这两种语义，不做长跑/电流验收。
   上板实测（2026-11-28）：`休眠毫秒(3000)` 返回 0，前后时基差 6000 ms / 6 000 411 µs，列表与长度原样保留
-  并继续执行到结束；`深睡秒(5)` 连跑 11 轮，每轮都是完整启动横幅且脚本从头开始，端口消失到重新枚举
+  并继续执行到结束；`深睡秒(5)` 连跑 30 轮，每轮都是完整启动横幅且脚本从头开始，端口消失到重新枚举
   5.37 s / 5.36 s。日志见 [docs/verification/2026-11-28-li052-sleep.txt](docs/verification/2026-11-28-li052-sleep.txt)。
   注意：深睡紧贴的最后一行打印会随 USB 掉电压掉，取证要看时间线。
 - 板上性能基线（LI046）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载；
