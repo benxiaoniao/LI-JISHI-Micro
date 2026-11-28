@@ -19,6 +19,7 @@
 #include "esp_ota_ops.h"
 #include "esp_https_ota.h"
 #include "esp_http_client.h"
+#include "esp_sleep.h"
 #include "nvs_flash.h"
 #include "mqtt_client.h"
 
@@ -1006,6 +1007,7 @@ static volatile uint16_t s_tx_len;
 static volatile uint16_t s_status_len;
 static volatile bool s_ble_pairing;
 static volatile bool s_ble_encrypted;
+static uint32_t s_ble_passkey;
 static esp_bd_addr_t s_peer_bda;
 static volatile bool s_peer_valid;
 
@@ -1023,6 +1025,10 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) 
         s_ble_adv_on = true;
     } else if (event == ESP_GAP_BLE_SEC_REQ_EVT) {
         esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr, true);
+    } else if (event == ESP_GAP_BLE_PASSKEY_REQ_EVT) {
+        esp_ble_passkey_reply(param->ble_security.ble_req.bd_addr, true, s_ble_passkey);
+    } else if (event == ESP_GAP_BLE_NC_REQ_EVT) {
+        esp_ble_confirm_reply(param->ble_security.ble_req.bd_addr, true);
     } else if (event == ESP_GAP_BLE_AUTH_CMPL_EVT) {
         s_ble_encrypted = param->ble_security.auth_cmpl.success;
     }
@@ -1205,6 +1211,7 @@ static int n_ble_pair(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue
         return JM_NATIVE_OK;
     }
     uint32_t passkey = (uint32_t)key;
+    s_ble_passkey = passkey;
     uint8_t auth = ESP_LE_AUTH_REQ_SC_MITM_BOND;
     uint8_t iocap = ESP_IO_CAP_OUT;
     uint8_t key_size = 16;
@@ -1320,6 +1327,45 @@ static int n_sys_micros(JmStateRef st, const JmValue *args, uint8_t nargs, JmVal
     (void)args;
     (void)nargs;
     *out = jm_value_int((int32_t)esp_timer_get_time());
+    return JM_NATIVE_OK;
+}
+
+static int n_sys_light_sleep(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t ms = 0;
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "休眠毫秒需要一个参数：毫秒");
+    }
+    if (jm_value_to_int(args[0], &ms) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "休眠毫秒的参数必须是整数");
+    }
+    if (ms < 1 || ms > 60000) {
+        return jm_native_fail(st, JM_NE_PARAM, "休眠范围 1–60000 毫秒");
+    }
+    esp_err_t err = esp_sleep_enable_timer_wakeup((uint64_t)ms * 1000u);
+    if (err == ESP_OK) {
+        err = esp_light_sleep_start();
+    }
+    *out = jm_value_int(err == ESP_OK ? 0 : 4);
+    return JM_NATIVE_OK;
+}
+
+static int n_sys_deep_sleep(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t sec = 0;
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "深睡秒需要一个参数：秒");
+    }
+    if (jm_value_to_int(args[0], &sec) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "深睡秒的参数必须是整数");
+    }
+    if (sec < 1 || sec > 3600) {
+        return jm_native_fail(st, JM_NE_PARAM, "深睡范围 1–3600 秒");
+    }
+    if (esp_sleep_enable_timer_wakeup((uint64_t)sec * 1000000u) != ESP_OK) {
+        *out = jm_value_int(4);
+        return JM_NATIVE_OK;
+    }
+    esp_deep_sleep_start();
+    *out = jm_value_int(4);
     return JM_NATIVE_OK;
 }
 

@@ -491,6 +491,20 @@ pub const MODULES: &[NativeModuleSpec] = &[
                 c_fn: "n_sys_micros",
                 doc: "微秒计数()：自上电起的微秒数（32 位，约 71.6 分钟回绕）。做短耗时测量时用两次差值即可；跨回绕需自己判断负值。",
             },
+            NativeEntrySpec {
+                name: "休眠毫秒",
+                min_args: 1,
+                max_args: 1,
+                c_fn: "n_sys_light_sleep",
+                doc: "休眠毫秒(毫秒)：进入 light sleep，定时唤醒（1–60000 毫秒）。RAM 与 VM 状态保留；返回 0 正常唤醒，4 进入失败。Wi-Fi/蓝牙活动期间不保证可用，做省电实验前先断开。",
+            },
+            NativeEntrySpec {
+                name: "深睡秒",
+                min_args: 1,
+                max_args: 1,
+                c_fn: "n_sys_deep_sleep",
+                doc: "深睡秒(秒)：进入 deep sleep，定时唤醒（1–3600 秒）。RAM 不保留，唤醒等价于复位：本函数不返回，砾程序从头开始。返回 4 表示没能进入深睡。",
+            },
         ],
     },
     NativeModuleSpec {
