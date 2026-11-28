@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "esp_private/esp_clk.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
@@ -38,6 +39,17 @@ void port_init(void)
     usb_serial_jtag_driver_config_t usb_cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     usb_serial_jtag_driver_install(&usb_cfg);
     usb_serial_jtag_vfs_use_driver();
+
+#if CONFIG_ESP_TASK_WDT_EN
+    /* 砾的 VM 是长时间不返回的计算循环，不该被空闲任务看门狗当成死锁。
+     * 这里只把空闲核从看门狗里摘掉，超时与 panic 行为保持默认。 */
+    esp_task_wdt_config_t wdt_cfg = {
+        .timeout_ms = (CONFIG_ESP_TASK_WDT_TIMEOUT_S * 1000),
+        .idle_core_mask = 0,
+        .trigger_panic = false,
+    };
+    esp_task_wdt_reconfigure(&wdt_cfg);
+#endif
 
     memset(&io, 0, sizeof(io));
     io.pin_bit_mask = 1ull << ESP32C3_LED_GPIO;

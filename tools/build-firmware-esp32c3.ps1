@@ -9,6 +9,8 @@
 
 param(
     [string]$Example = "你好",
+    # 直接指定 .jsh 绝对路径（用于带凭据的本地实验，凭据不进仓库）
+    [string]$ExampleFile = "",
     [string]$IdfPath = "D:\esp\esp-idf",
     # ASCII 暂存目录（默认在 TEMP 下：路径纯 ASCII，且允许脚本清理旧配置）
     [string]$Stage = "$env:TEMP\jishi-esp32c3-src",
@@ -57,8 +59,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "原生表头与规格不一致" }
 
     Write-Host "== 3/4 编译示例并生成内嵌数组"
-    & $micc ("examples/" + $Example + ".jsh") -o "$out/app.jmb" --strip-debug | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw ("编译失败：" + $Example + ".jsh") }
+    $srcJsh = if ($ExampleFile -ne "") { $ExampleFile } else { "examples/" + $Example + ".jsh" }
+    & $micc $srcJsh -o "$out/app.jmb" --strip-debug | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw ("编译失败：" + $srcJsh) }
     & $micc --emit-blob "$out/app.jmb" -o "$out/jm_blob.c"
     if ($LASTEXITCODE -ne 0) { throw "生成 jm_blob.c 失败" }
 

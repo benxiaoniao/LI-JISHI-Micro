@@ -9,6 +9,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -64,9 +65,12 @@ static uint16_t s_ap_count;
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg;
     (void)base;
-    (void)data;
     if (id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *ev = (wifi_event_sta_disconnected_t *)data;
         s_got_ip = false;
+        /* 排障用：reason 见 esp_wifi_types.h（15=四次握手超时/密码错，201=找不到 AP） */
+        ESP_LOGW("jishi_net", "断开 reason=%d rssi=%d", ev != NULL ? ev->reason : -1,
+                 ev != NULL ? ev->rssi : 0);
         if (s_wifi_evt) {
             xEventGroupSetBits(s_wifi_evt, WIFI_FAIL_BIT);
         }
@@ -683,6 +687,14 @@ static int n_sys_millis(JmStateRef st, const JmValue *args, uint8_t nargs, JmVal
     (void)args;
     (void)nargs;
     *out = jm_value_int((int32_t)port_uptime_ms());
+    return JM_NATIVE_OK;
+}
+
+static int n_sys_micros(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int((int32_t)esp_timer_get_time());
     return JM_NATIVE_OK;
 }
 

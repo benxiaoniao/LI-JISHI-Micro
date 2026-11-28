@@ -449,6 +449,13 @@ pub const MODULES: &[NativeModuleSpec] = &[
                 c_fn: "n_sys_millis",
                 doc: "毫秒计数()：自上电起的毫秒数（32 位，约 49 天回绕）。",
             },
+            NativeEntrySpec {
+                name: "微秒计数",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_sys_micros",
+                doc: "微秒计数()：自上电起的微秒数（32 位，约 71.6 分钟回绕）。做短耗时测量时用两次差值即可；跨回绕需自己判断负值。",
+            },
         ],
     },
 ];

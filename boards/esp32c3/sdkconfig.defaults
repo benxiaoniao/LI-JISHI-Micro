@@ -17,3 +17,9 @@ CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n
 
 # Wi-Fi 与蓝牙共存（单天线分时）。
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# VM 是纯解释循环，按体积优化会明显拖慢：改按速度优化（-O2）。
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# 注：试过 CONFIG_ESPTOOLPY_FLASHMODE_QIO，这颗片内 Flash 上二级引导会
+# 在 ets_loader 处反复 TG0WDT 复位，故保持默认 DIO。
