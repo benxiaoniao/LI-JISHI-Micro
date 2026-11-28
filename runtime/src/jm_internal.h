@@ -9,6 +9,18 @@
 #include "jm_opcodes.h"
 #include "jm_port.h"
 
+/* 热点放置：ESP-IDF 平台（ESP32-C3）把解释器主循环与常用操作搬进 IRAM，
+ * 避免每条指令都走 Flash 取指；其它平台（宿主、Cortex-M）展开为空，
+ * 行为与体积都不变。 */
+#ifndef JM_HOT
+#if defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define JM_HOT IRAM_ATTR
+#else
+#define JM_HOT
+#endif
+#endif
+
 #ifndef JM_VALUE_TYPE_DEFINED
 typedef uint32_t JmValue;
 #define JM_VALUE_TYPE_DEFINED 1

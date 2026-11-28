@@ -97,18 +97,18 @@ static uint32_t utf8_trim_tail(const char *buf, uint32_t len) {
     return len;
 }
 
-static uint16_t rd16(const uint8_t *p) {
+JM_HOT static uint16_t rd16(const uint8_t *p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
-static uint32_t rd32(const uint8_t *p) {
+JM_HOT static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
 }
 
-static const uint8_t *const_entry(JmState *st, uint8_t i) {
+JM_HOT static const uint8_t *const_entry(JmState *st, uint8_t i) {
     return st->base + st->const_start + (uint32_t)i * 8u;
 }
-static const uint8_t *code_entry(JmState *st, uint8_t i) {
+JM_HOT static const uint8_t *code_entry(JmState *st, uint8_t i) {
     return st->base + st->code_start + (uint32_t)i * 10u;
 }
 
@@ -120,7 +120,7 @@ static uint32_t cap_offset(JmState *st, uint8_t i) {
     }
     return off;
 }
-static const char *name_at(JmState *st, uint8_t i) {
+JM_HOT static const char *name_at(JmState *st, uint8_t i) {
     uint16_t off = rd16(st->base + st->name_start + (uint32_t)i * 2u);
     return (const char *)(st->base + off);
 }
@@ -132,7 +132,7 @@ static const uint8_t *class_entry(JmState *st, uint8_t i) {
 }
 
 /* 按名字表下标查字段槽位；返回 -1 表示没有。字段数组已在编译期按父链扁平化。 */
-static int class_field_slot(JmState *st, uint8_t ci, uint8_t ni) {
+JM_HOT static int class_field_slot(JmState *st, uint8_t ci, uint8_t ni) {
     const uint8_t *e = class_entry(st, ci);
     uint32_t off = st->class_start + rd16(e + 4);
     for (uint8_t k = 0; k < e[1]; k++) {
@@ -144,7 +144,7 @@ static int class_field_slot(JmState *st, uint8_t ci, uint8_t ni) {
 }
 
 /* 按名字表下标查方法代码对象下标；沿父链上溯，子类同名方法优先（覆写）。 */
-static int class_method_code(JmState *st, uint8_t ci, uint8_t ni) {
+JM_HOT static int class_method_code(JmState *st, uint8_t ci, uint8_t ni) {
     uint8_t hops = 0;
     while (ci != 0xFF) {
         const uint8_t *e = class_entry(st, ci);
@@ -178,7 +178,7 @@ static int class_is_a(JmState *st, uint8_t ci, uint8_t target) {
     return 0;
 }
 
-static int load_const(JmState *st, uint8_t idx, JmValue *out) {
+JM_HOT static int load_const(JmState *st, uint8_t idx, JmValue *out) {
     if (idx >= st->nconsts) {
         return jm_fail(st, E_CONST, "常量下标越界");
     }
@@ -245,7 +245,7 @@ static int load_const(JmState *st, uint8_t idx, JmValue *out) {
     }
 }
 
-int jm_truthy(JmValue v) {
+JM_HOT int jm_truthy(JmValue v) {
     switch (JM_TAG(v)) {
     case JM_TAG_INT:
         return jm_int(v) != 0;
@@ -279,7 +279,7 @@ int jm_truthy(JmValue v) {
     }
 }
 
-int jm_equal(JmValue a, JmValue b) {
+JM_HOT int jm_equal(JmValue a, JmValue b) {
     uint8_t ta = JM_TAG(a), tb = JM_TAG(b);
     if (ta == JM_TAG_INT && tb == JM_TAG_INT) {
         return jm_int(a) == jm_int(b);
@@ -471,7 +471,7 @@ static int dec_result(JmState *st, int64_t raw, JmValue *out) {
     return jm_dec_new(st, (int32_t)raw, out);
 }
 
-int jm_binop(JmState *st, uint8_t sub, JmValue l, JmValue r, JmValue *out) {
+JM_HOT int jm_binop(JmState *st, uint8_t sub, JmValue l, JmValue r, JmValue *out) {
     /* 位运算只接受整数：提前拦下，避免落进小数路径。 */
     if (sub >= BIN_BAND && sub <= BIN_SHR) {
         if (JM_TAG(l) != JM_TAG_INT || JM_TAG(r) != JM_TAG_INT) {
@@ -719,7 +719,7 @@ int jm_binop(JmState *st, uint8_t sub, JmValue l, JmValue r, JmValue *out) {
     return jm_fail(st, E_TYPE, "类型不支持该运算");
 }
 
-int jm_compare(JmState *st, uint8_t sub, JmValue l, JmValue r, JmValue *out) {
+JM_HOT int jm_compare(JmState *st, uint8_t sub, JmValue l, JmValue r, JmValue *out) {
     if (sub == CMP_EQ || sub == CMP_NE) {
         int eq = jm_equal(l, r);
         *out = jm_v_bool(sub == CMP_EQ ? eq : !eq);
@@ -832,7 +832,7 @@ static int dict_find(JmDict *d, JmValue key, uint32_t *idx) {
     return 0;
 }
 
-int jm_getitem(JmState *st, JmValue obj, JmValue idx, JmValue *out) {
+JM_HOT int jm_getitem(JmState *st, JmValue obj, JmValue idx, JmValue *out) {
     if (JM_TAG(obj) != JM_TAG_HEAP) {
         return jm_fail(st, E_INDEX_TYPE, "这个值不能取下标");
     }
@@ -909,7 +909,7 @@ int jm_getitem(JmState *st, JmValue obj, JmValue idx, JmValue *out) {
     return jm_fail(st, E_INDEX_TYPE, "这个值不能取下标");
 }
 
-int jm_setitem(JmState *st, JmValue obj, JmValue idx, JmValue val) {
+JM_HOT int jm_setitem(JmState *st, JmValue obj, JmValue idx, JmValue val) {
     if (JM_TAG(obj) != JM_TAG_HEAP) {
         return jm_fail(st, E_INDEX_TYPE, "这个值不能写入下标");
     }
@@ -936,7 +936,7 @@ int jm_setitem(JmState *st, JmValue obj, JmValue idx, JmValue val) {
     return jm_fail(st, E_TYPE, "文本/范围不能写入");
 }
 
-int jm_iter_new(JmState *st, JmValue obj, JmValue *out) {
+JM_HOT int jm_iter_new(JmState *st, JmValue obj, JmValue *out) {
     if (JM_TAG(obj) != JM_TAG_HEAP) {
         return jm_fail(st, E_NOT_ITER, "这个值不能遍历");
     }
@@ -972,7 +972,7 @@ int jm_iter_new(JmState *st, JmValue obj, JmValue *out) {
     return 0;
 }
 
-int jm_iter_next(JmState *st, JmValue iter, int *done, JmValue *out) {
+JM_HOT int jm_iter_next(JmState *st, JmValue iter, int *done, JmValue *out) {
     if (JM_TAG(iter) != JM_TAG_HEAP || jm_obj(iter)->type != JM_T_ITER) {
         return jm_fail(st, E_ITER, "不是迭代器");
     }
@@ -1178,7 +1178,7 @@ static int jm_green_push_frame(JmState *st, uint8_t idx, uint8_t argc,
     return 0;
 }
 
-int jm_execute(JmState *st) {
+JM_HOT int jm_execute(JmState *st) {
     uint8_t cur_code = 0;
     uint16_t cur_ip = 0;
 

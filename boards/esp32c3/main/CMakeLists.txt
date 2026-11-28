@@ -51,3 +51,9 @@ idf_component_register(
 if(JM_OTA_NO_CONFIRM)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE JM_OTA_NO_CONFIRM=1)
 endif()
+
+# ESP-IDF 默认给每个组件加 -fno-jump-tables -fno-tree-switch-conversion。
+# 解释器 jm_execute 的 switch 有 100 多个分支，关掉跳转表后会退化成比较树，
+# 每条字节码都多付出十几次比较与分支。这里只对本组件（运行时 + 板级端口）
+# 改回跳转表；其它组件保持 IDF 默认，体积不受影响。
+target_compile_options(${COMPONENT_LIB} PRIVATE -fjump-tables -ftree-switch-conversion)

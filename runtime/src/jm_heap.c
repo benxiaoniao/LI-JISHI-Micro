@@ -385,7 +385,7 @@ int jm_dec_new(JmState *st, int32_t raw, JmValue *out) {
     return 0;
 }
 
-void jm_retain(JmValue v) {
+JM_HOT void jm_retain(JmValue v) {
     if (JM_TAG(v) == JM_TAG_HEAP) {
         JmObj *o = jm_obj(v);
         o->rc++;
@@ -394,7 +394,7 @@ void jm_retain(JmValue v) {
 
 static void free_obj(JmValue v);
 
-void jm_release(JmValue v) {
+JM_HOT void jm_release(JmValue v) {
     if (JM_TAG(v) != JM_TAG_HEAP) {
         return;
     }
