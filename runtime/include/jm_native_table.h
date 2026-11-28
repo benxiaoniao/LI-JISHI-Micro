@@ -136,12 +136,12 @@
 
 #endif /* ESP32C3_NET_TABLE_H */
 
-/* 原生表 esp32c3_ble：5 项 */
+/* 原生表 esp32c3_ble：9 项 */
 #ifndef ESP32C3_BLE_TABLE_H
 #define ESP32C3_BLE_TABLE_H
 
 #define ESP32C3_BLE_TABLE_NAME "esp32c3_ble"
-#define ESP32C3_BLE_ENTRY_COUNT 5u
+#define ESP32C3_BLE_ENTRY_COUNT 9u
 
 /* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
 #define ESP32C3_BLE_TABLE_INIT \
@@ -149,6 +149,10 @@
     {"蓝牙已连接", n_ble_connected, 0u, 0u, 0u, 0u}, \
     {"蓝牙写入", n_ble_write, 1u, 1u, 0u, 0u}, \
     {"蓝牙读取", n_ble_read, 0u, 0u, 0u, 0u}, \
+    {"蓝牙配对", n_ble_pair, 1u, 1u, 0u, 0u}, \
+    {"蓝牙加密", n_ble_encrypted, 0u, 0u, 0u, 0u}, \
+    {"蓝牙状态", n_ble_status, 1u, 1u, 0u, 0u}, \
+    {"蓝牙状态读", n_ble_status_read, 0u, 0u, 0u, 0u}, \
     {"蓝牙停止", n_ble_stop, 0u, 0u, 0u, 0u}
 
 #endif /* ESP32C3_BLE_TABLE_H */

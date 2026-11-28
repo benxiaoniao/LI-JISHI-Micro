@@ -888,6 +888,15 @@ enum {
     IDX_NB,
 };
 
+/* 状态服务（LI051）单独一张属性表：Bluedroid 要求每张表只有一个主服务。 */
+enum {
+    ST_IDX_SVC,
+    ST_IDX_CHAR_DECL,
+    ST_IDX_CHAR_VAL,
+    ST_IDX_CHAR_CFG,
+    ST_IDX_NB,
+};
+
 /* 6e400001-b5a3-f393-e0a9-e50e24dcca9e（服务）与 6e400002/6e400003（写/读+通知） */
 static const uint8_t s_uuid_svc[16] = {
     0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0,
@@ -898,16 +907,26 @@ static const uint8_t s_uuid_rx[16] = {
 static const uint8_t s_uuid_tx[16] = {
     0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0,
     0x93, 0xf3, 0xa3, 0xb5, 0x03, 0x00, 0x40, 0x6e};
+/* 6e400010-b5a3-f393-e0a9-e50e24dcca9e（状态服务）与 6e400011（状态特征） */
+static const uint8_t s_uuid_svc2[16] = {
+    0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0,
+    0x93, 0xf3, 0xa3, 0xb5, 0x10, 0x00, 0x40, 0x6e};
+static const uint8_t s_uuid_st[16] = {
+    0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0,
+    0x93, 0xf3, 0xa3, 0xb5, 0x11, 0x00, 0x40, 0x6e};
 
 static const uint16_t s_uuid_pri = ESP_GATT_UUID_PRI_SERVICE;
 static const uint16_t s_uuid_char_decl = ESP_GATT_UUID_CHAR_DECLARE;
 static const uint16_t s_uuid_ccc = ESP_GATT_UUID_CHAR_CLIENT_CONFIG;
 static const uint8_t s_prop_rx = ESP_GATT_CHAR_PROP_BIT_WRITE;
 static const uint8_t s_prop_tx = ESP_GATT_CHAR_PROP_BIT_READ | ESP_GATT_CHAR_PROP_BIT_NOTIFY;
+static const uint8_t s_prop_st = ESP_GATT_CHAR_PROP_BIT_READ | ESP_GATT_CHAR_PROP_BIT_NOTIFY;
 
 static uint8_t s_tx_value[BLE_VALUE_MAX];
 static uint8_t s_rx_value[BLE_VALUE_MAX];
 static uint8_t s_ccc_value[2] = {0x00, 0x00};
+static uint8_t s_status_value[BLE_VALUE_MAX];
+static uint8_t s_status_ccc[2] = {0x00, 0x00};
 
 static const esp_gatts_attr_db_t s_gatt_db[IDX_NB] = {
     [IDX_SVC] = {{ESP_GATT_AUTO_RSP},
@@ -931,6 +950,22 @@ static const esp_gatts_attr_db_t s_gatt_db[IDX_NB] = {
                          {ESP_UUID_LEN_16, (uint8_t *)&s_uuid_ccc,
                           ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE,
                           sizeof(s_ccc_value), sizeof(s_ccc_value), s_ccc_value}},
+};
+
+static const esp_gatts_attr_db_t s_gatt_db_st[ST_IDX_NB] = {
+    [ST_IDX_SVC] = {{ESP_GATT_AUTO_RSP},
+                    {ESP_UUID_LEN_16, (uint8_t *)&s_uuid_pri, ESP_GATT_PERM_READ,
+                     sizeof(s_uuid_svc2), sizeof(s_uuid_svc2), (uint8_t *)s_uuid_svc2}},
+    [ST_IDX_CHAR_DECL] = {{ESP_GATT_AUTO_RSP},
+                          {ESP_UUID_LEN_16, (uint8_t *)&s_uuid_char_decl, ESP_GATT_PERM_READ,
+                           sizeof(s_prop_st), sizeof(s_prop_st), (uint8_t *)&s_prop_st}},
+    [ST_IDX_CHAR_VAL] = {{ESP_GATT_AUTO_RSP},
+                         {ESP_UUID_LEN_128, (uint8_t *)s_uuid_st, ESP_GATT_PERM_READ,
+                          BLE_VALUE_MAX, 0, s_status_value}},
+    [ST_IDX_CHAR_CFG] = {{ESP_GATT_AUTO_RSP},
+                         {ESP_UUID_LEN_16, (uint8_t *)&s_uuid_ccc,
+                          ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE,
+                          sizeof(s_status_ccc), sizeof(s_status_ccc), s_status_ccc}},
 };
 
 static esp_ble_adv_params_t s_adv_params = {
@@ -965,8 +1000,14 @@ static volatile bool s_ble_adv_on;
 static esp_gatt_if_t s_gatts_if;
 static uint16_t s_conn_id;
 static uint16_t s_handles[IDX_NB];
+static uint16_t s_handles_st[ST_IDX_NB];
 static volatile uint16_t s_rx_len;
 static volatile uint16_t s_tx_len;
+static volatile uint16_t s_status_len;
+static volatile bool s_ble_pairing;
+static volatile bool s_ble_encrypted;
+static esp_bd_addr_t s_peer_bda;
+static volatile bool s_peer_valid;
 
 static void ble_start_adv(void) {
     if (s_ble_adv_on) {
@@ -976,11 +1017,14 @@ static void ble_start_adv(void) {
 }
 
 static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
-    (void)param;
     if (event == ESP_GAP_BLE_ADV_DATA_SET_COMPLETE_EVT) {
         ble_start_adv();
     } else if (event == ESP_GAP_BLE_ADV_START_COMPLETE_EVT) {
         s_ble_adv_on = true;
+    } else if (event == ESP_GAP_BLE_SEC_REQ_EVT) {
+        esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr, true);
+    } else if (event == ESP_GAP_BLE_AUTH_CMPL_EVT) {
+        s_ble_encrypted = param->ble_security.auth_cmpl.success;
     }
 }
 
@@ -990,25 +1034,42 @@ static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
     case ESP_GATTS_REG_EVT: {
         s_gatts_if = gatts_if;
         esp_ble_gap_set_device_name(s_ble_name);
+        /* 一张属性表只能有一个主服务，所以两个服务分两次建表（实例号 0 / 1）。 */
         esp_ble_gatts_create_attr_tab(s_gatt_db, gatts_if, IDX_NB, 0);
+        esp_ble_gatts_create_attr_tab(s_gatt_db_st, gatts_if, ST_IDX_NB, 1);
         esp_ble_gap_config_adv_data(&s_adv_data);
         break;
     }
     case ESP_GATTS_CREAT_ATTR_TAB_EVT:
-        if (param->add_attr_tab.status == ESP_GATT_OK && param->add_attr_tab.num_handle == IDX_NB) {
+        if (param->add_attr_tab.status != ESP_GATT_OK) {
+            break;
+        }
+        if (param->add_attr_tab.svc_inst_id == 0 && param->add_attr_tab.num_handle == IDX_NB) {
             memcpy(s_handles, param->add_attr_tab.handles, sizeof(s_handles));
             esp_ble_gatts_start_service(s_handles[IDX_SVC]);
+        } else if (param->add_attr_tab.svc_inst_id == 1 &&
+                   param->add_attr_tab.num_handle == ST_IDX_NB) {
+            memcpy(s_handles_st, param->add_attr_tab.handles, sizeof(s_handles_st));
+            esp_ble_gatts_start_service(s_handles_st[ST_IDX_SVC]);
         }
         break;
     case ESP_GATTS_CONNECT_EVT:
         s_gatts_if = gatts_if;
         s_conn_id = param->connect.conn_id;
+        memcpy(s_peer_bda, param->connect.remote_bda, sizeof(s_peer_bda));
+        s_peer_valid = true;
         s_ble_connected = true;
         s_ble_adv_on = false;
+        s_ble_encrypted = false;
+        if (s_ble_pairing) {
+            esp_ble_set_encryption(s_peer_bda, ESP_BLE_SEC_ENCRYPT_MITM);
+        }
         break;
     case ESP_GATTS_DISCONNECT_EVT:
         s_ble_connected = false;
         s_ble_adv_on = false;
+        s_ble_encrypted = false;
+        s_peer_valid = false;
         ble_start_adv();
         break;
     case ESP_GATTS_WRITE_EVT:
@@ -1022,6 +1083,9 @@ static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
         } else if (param->write.handle == s_handles[IDX_CHAR_TX_CFG] && param->write.len == 2) {
             s_ccc_value[0] = param->write.value[0];
             s_ccc_value[1] = param->write.value[1];
+        } else if (param->write.handle == s_handles_st[ST_IDX_CHAR_CFG] && param->write.len == 2) {
+            s_status_ccc[0] = param->write.value[0];
+            s_status_ccc[1] = param->write.value[1];
         }
         break;
     default:
@@ -1125,6 +1189,87 @@ static int n_ble_read(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue
     return make_text(st, (const char *)s_rx_value, s_rx_len, out);
 }
 
+static int n_ble_pair(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t key = 0;
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "蓝牙配对需要一个参数：静态密码");
+    }
+    if (jm_value_to_int(args[0], &key) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "蓝牙配对的静态密码必须是整数");
+    }
+    if (key < 0 || key > 999999) {
+        return jm_native_fail(st, JM_NE_PARAM, "静态密码范围 0–999999");
+    }
+    if (!s_ble_inited) {
+        *out = jm_value_int(2);
+        return JM_NATIVE_OK;
+    }
+    uint32_t passkey = (uint32_t)key;
+    uint8_t auth = ESP_LE_AUTH_REQ_SC_MITM_BOND;
+    uint8_t iocap = ESP_IO_CAP_OUT;
+    uint8_t key_size = 16;
+    uint8_t init_key = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
+    uint8_t rsp_key = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
+    esp_ble_gap_set_security_param(ESP_BLE_SM_SET_STATIC_PASSKEY, &passkey, sizeof(passkey));
+    esp_ble_gap_set_security_param(ESP_BLE_SM_AUTHEN_REQ_MODE, &auth, sizeof(auth));
+    esp_ble_gap_set_security_param(ESP_BLE_SM_IOCAP_MODE, &iocap, sizeof(iocap));
+    esp_ble_gap_set_security_param(ESP_BLE_SM_MAX_KEY_SIZE, &key_size, sizeof(key_size));
+    esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &init_key, sizeof(init_key));
+    esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &rsp_key, sizeof(rsp_key));
+    s_ble_pairing = true;
+    if (s_ble_connected && s_peer_valid) {
+        esp_ble_set_encryption(s_peer_bda, ESP_BLE_SEC_ENCRYPT_MITM);
+    }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_ble_encrypted(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_bool((s_ble_connected && s_ble_encrypted) ? 1 : 0);
+    return JM_NATIVE_OK;
+}
+
+static int n_ble_status(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *text = NULL;
+    uint32_t len = 0;
+
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "蓝牙状态需要一个参数：文本");
+    }
+    if (jm_value_text(args[0], &text, &len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "蓝牙状态只接受文本");
+    }
+    if (len == 0 || len > BLE_VALUE_MAX) {
+        return jm_native_fail(st, JM_NE_PARAM, "蓝牙状态 1–180 字节");
+    }
+    if (!s_ble_inited) {
+        *out = jm_value_int(2);
+        return JM_NATIVE_OK;
+    }
+    if (!s_ble_connected) {
+        *out = jm_value_int(1);
+        return JM_NATIVE_OK;
+    }
+    memcpy(s_status_value, text, len);
+    s_status_len = (uint16_t)len;
+    esp_ble_gatts_set_attr_value(s_handles_st[ST_IDX_CHAR_VAL], (uint16_t)len, s_status_value);
+    if ((s_status_ccc[0] & 0x01) != 0) {
+        esp_ble_gatts_send_indicate(s_gatts_if, s_conn_id, s_handles_st[ST_IDX_CHAR_VAL],
+                                    (uint16_t)len, s_status_value, false);
+    }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_ble_status_read(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)args;
+    (void)nargs;
+    return make_text(st, (const char *)s_status_value, s_status_len, out);
+}
+
 static int n_ble_stop(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
     (void)st;
     (void)args;
@@ -1138,6 +1283,10 @@ static int n_ble_stop(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue
         s_ble_inited = false;
         s_ble_connected = false;
         s_ble_adv_on = false;
+        s_ble_pairing = false;
+        s_ble_encrypted = false;
+        s_peer_valid = false;
+        s_status_len = 0;
     }
     *out = jm_value_int(0);
     return JM_NATIVE_OK;

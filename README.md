@@ -32,7 +32,7 @@ PC 上：  .jsh 源码 ──micc──▶  .jmb 微字节码
 | 标准库源码包 | `标准库/集合`（0.1.0）：`映射/过滤/归约/任意/全部`；`标准库/JSON`（0.1.0）：`编码/解码`（对象、数组、转义、`\uXXXX` 与代理对、真/假/空；小数按 Q12）。纯砾源码、随包合并进调用方 `.jmb`，固件常驻 0 B |
 | JMK 内核 | 抢占式固定优先级调度（PendSV 切换）、SysTick 1 kHz、6 个用户任务 + 空闲任务、4 档优先级、动态栈池（默认 3200 B）或静态 6×512 B、信号量、消息队列、毫秒延时/让出 |
 | 板级原生表 | `引脚`（5 项）、`ADC`（2 项）、`定时器`（3 项）、`任务`（2 项）、`队列`（4 项）、`信号量`（3 项）、`外部中断`（4 项）；由 `compiler/src/native_spec.rs` 单一事实来源生成 `runtime/include/jm_native_table.h`，板级与主机端口共用 |
-| ESP32-C3 原生表 | `网络`（9 项，含 HTTP 超时/重试/分块）、`消息`（6 项，MQTT + TLS）、`升级`（5 项，OTA + 双槽回滚）、`蓝牙`（5 项）、`系统`（3 项），以及名字与 F103 一致的基础外设 `引脚/ADC/定时器/总线`；只在 `boards/esp32c3` 登记 |
+| ESP32-C3 原生表 | `网络`（9 项，含 HTTP 超时/重试/分块）、`消息`（6 项，MQTT + TLS）、`升级`（5 项，OTA + 双槽回滚）、`蓝牙`（9 项，UART + 状态双服务、配对/加密）、`系统`（3 项），以及名字与 F103 一致的基础外设 `引脚/ADC/定时器/总线`；只在 `boards/esp32c3` 登记 |
 | 语言卡 | [docs/语言卡.md](docs/语言卡.md) + [spec/langcard.json](spec/langcard.json)，由操作码/原生表/内建/错误码渲染；`--check-langcard` 防漂移 |
 | 规范校验 | `--check-native`、`--check-langcard` 进构建链路，头文件或语言卡落后于规范即失败 |
 | 可复现工具链 | `tools/toolchains/toolchain.lock.json` + `tools/fetch-toolchain.ps1`，按锁文件哈希安装 |
@@ -100,7 +100,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware.ps1 -Example board
 仓库里还留着一份 GD32F407 的板级骨架（`-Board gd32f407`），但它不在路线图内、也不参与任何验证。
 第二块板的验证由 ESP32-C3 承担，见下。
 
-#### ESP32-C3（RISC-V，LI044–LI050）
+#### ESP32-C3（RISC-V，LI044–LI051）
 
 ```powershell
 # 一次性装 ESP-IDF（仓库外，约 2–3 GB）；版本与 CI 一致为 v5.4.4
@@ -130,10 +130,13 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   示例 `examples\board\OTA实验.jsh`、`examples\board\OTA回滚.jsh`。
   上板实测（2026-11-28）：A（ota_0）经 HTTPS 升级到 ota_1 并固定；`-NoConfirm` 镜像复位后回滚到 ota_0，
   串口摘录见 [docs/verification/2026-11-28-li049-li050-serial.txt](docs/verification/2026-11-28-li049-li050-serial.txt)。
+- BLE 应用扩展（LI051）：两个 GATT 服务——UART 型（`6e400001`，写 `…002`、读/通知 `…003`）与状态服务
+  （`6e400010`，可读/可通知 `…011`）。`蓝牙配对` 开 LE Secure Connections + MITM + 绑定（静态密码 0–999999），
+  `蓝牙加密` 查当前连接是否已加密，`蓝牙状态` 更新状态特征并推送通知。示例 `board/蓝牙状态`、`board/蓝牙吞吐`。
 - 板上性能基线（LI046）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载；
   160 MHz 单核 RISC-V 实测 循环 30 万次 2.54 s、fib(23) 0.84 s、类 10 万次方法调用 1.53 s（约 1.6–2.0 MIPS），详见 [docs/性能基准.md](docs/性能基准.md) §4.1。
-- 体积基线（LI048 起，LI050 更新）：`外设自检` 应用镜像 **1 711 440 B / 2 031 616 B 单槽（84.24%，每槽 0x1F0000）**，
-  静态 RAM **76 156 B**（.dram0.data 13 916 + .dram0.bss 62 240，片内 400 KB 由 IDF 动态分配）；
+- 体积基线（LI048 起，LI051 更新）：`外设自检` 应用镜像 **1 713 936 B / 2 031 616 B 单槽（84.36%，每槽 0x1F0000）**，
+  静态 RAM **76 356 B**（.dram0.data 13 916 + .dram0.bss 62 440，片内 400 KB 由 IDF 动态分配）；
   基线入库在 `tools\size-baseline\esp32c3.json`，对比命令 `tools\size-report.ps1 -Board esp32c3`。
   MQTT + TLS 让镜像比 LI048 的 1 462 640 B 增加约 196 KB，OTA（esp_https_ota）再加约 49 KB。
 - 构建脚本会把源码镜像到纯 ASCII 暂存目录再编译：riscv32-esp-elf-gcc 在 Windows 上不接受含中文的绝对路径
@@ -477,6 +480,8 @@ ADC 满量程（PA0 接 3V3 读 4095 / 3300 mV，末位 4094 属正常抖动）�
   正文上限 512 字节，超出截断，分块响应按解码后的正文字节计。
 - ESP32-C3 的 `升级`：只做整包应用镜像（`.ota.bin`），不做差分与版本比对；`升级网址` 支持 `http://` 与
   `https://`，但没有自定义签名校验（只依赖 ESP-IDF 的镜像校验与槽校验），生产环境要另加签名或走 HTTPS 固定证书。
+- ESP32-C3 的 BLE：只保留一个静态配对密码，换密码要重启后重设；绑定信息存在 NVS，砾侧没有删除绑定的接口；
+  状态特征的通知不排队，手机未订阅时只更新可读值，订阅后才推送。
 
 ---
 
