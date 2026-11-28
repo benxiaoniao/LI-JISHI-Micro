@@ -514,6 +514,48 @@ pub const MODULES: &[NativeModuleSpec] = &[
             },
         ],
     },
+    NativeModuleSpec {
+        name: "升级",
+        table: "esp32c3_ota",
+        c_prefix: "ESP32C3_OTA",
+        entries: &[
+            NativeEntrySpec {
+                name: "升级网址",
+                min_args: 1,
+                max_args: 1,
+                c_fn: "n_ota_url",
+                doc: "升级网址(网址)：用 esp_https_ota 从 http:// 或 https:// 下载应用镜像（构建产物的 .ota.bin），写入非运行槽并把启动槽切过去；https 用芯片内置根证书包。返回 0 成功（未重启）；1 未联网；2 下载/校验失败；3 参数错误。成功后用 升级重启 生效。仅 ESP32-C3 实现。",
+            },
+            NativeEntrySpec {
+                name: "升级确认",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_ota_confirm",
+                doc: "升级确认()：把当前运行槽标记为有效并取消回滚（CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE 下，新固件首次启动是 pending-verify）。普通固件由 main 自动确认，只有 -NoConfirm 构建才需要砾代码手动调用。返回 0。",
+            },
+            NativeEntrySpec {
+                name: "升级回滚",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_ota_rollback",
+                doc: "升级回滚()：把当前槽标记为无效并立即重启，回到升级前的槽。断电回滚也走同一机制（未确认就复位）。正常情况不返回；失败返回 4。",
+            },
+            NativeEntrySpec {
+                name: "升级分区",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_ota_slot",
+                doc: "升级分区()：返回当前运行的 OTA 槽号（0 = ota_0，1 = ota_1），用于升级前后对比。",
+            },
+            NativeEntrySpec {
+                name: "升级重启",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_ota_reboot",
+                doc: "升级重启()：立即重启，让刚写入并切换的槽生效。正常情况不返回。",
+            },
+        ],
+    },
 ];
 
 pub const NATIVE_HEADER_PATH: &str = "runtime/include/jm_native_table.h";

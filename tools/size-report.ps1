@@ -14,8 +14,8 @@
 #   - 基线：tools\size-baseline\f103.json（入库，供 CI 与本地对比）
 #
 # 数据来源（ESP32-C3）：
-#   - Flash 整包：jishi_esp32c3.bin 的字节数；上限取应用分区（partitions.csv 的 factory 项，
-#     没有自定义分区表时按 IDF 单应用大分区 1.5 MB）
+#   - Flash 整包：jishi_esp32c3.bin 的字节数；上限取应用分区（partitions.csv 的 factory 或
+#     ota_0 项，没有自定义分区表时按 IDF 单应用大分区 1.5 MB）
 #   - 段体积：ESP-IDF 自带的 riscv32-esp-elf-size -A（.flash.* / .iram0.text / .dram0.*）
 #   - RAM：.dram0.data + .dram0.bss 静态占用；片内 SRAM 由 IDF 动态分配，不设硬上限
 #   - 基线：tools\size-baseline\esp32c3.json
@@ -150,8 +150,10 @@ try {
                 $t = $line.Trim()
                 if (-not $t -or $t.StartsWith("#")) { continue }
                 $f = $t.Split(",")
-                if ($f.Count -ge 5 -and $f[1].Trim() -eq "app" -and $f[2].Trim() -eq "factory") {
+                if ($f.Count -ge 5 -and $f[1].Trim() -eq "app" -and
+                    ($f[2].Trim() -eq "factory" -or $f[2].Trim().StartsWith("ota_"))) {
                     $flashLimit = [int](ConvertTo-Bytes $f[4])
+                    break
                 }
             }
         }

@@ -32,7 +32,7 @@ PC 上：  .jsh 源码 ──micc──▶  .jmb 微字节码
 | 标准库源码包 | `标准库/集合`（0.1.0）：`映射/过滤/归约/任意/全部`；`标准库/JSON`（0.1.0）：`编码/解码`（对象、数组、转义、`\uXXXX` 与代理对、真/假/空；小数按 Q12）。纯砾源码、随包合并进调用方 `.jmb`，固件常驻 0 B |
 | JMK 内核 | 抢占式固定优先级调度（PendSV 切换）、SysTick 1 kHz、6 个用户任务 + 空闲任务、4 档优先级、动态栈池（默认 3200 B）或静态 6×512 B、信号量、消息队列、毫秒延时/让出 |
 | 板级原生表 | `引脚`（5 项）、`ADC`（2 项）、`定时器`（3 项）、`任务`（2 项）、`队列`（4 项）、`信号量`（3 项）、`外部中断`（4 项）；由 `compiler/src/native_spec.rs` 单一事实来源生成 `runtime/include/jm_native_table.h`，板级与主机端口共用 |
-| ESP32-C3 原生表 | `网络`（9 项，含 HTTP 超时/重试/分块）、`消息`（6 项，MQTT + TLS）、`蓝牙`（5 项）、`系统`（3 项），以及名字与 F103 一致的基础外设 `引脚/ADC/定时器/总线`；只在 `boards/esp32c3` 登记 |
+| ESP32-C3 原生表 | `网络`（9 项，含 HTTP 超时/重试/分块）、`消息`（6 项，MQTT + TLS）、`升级`（5 项，OTA + 双槽回滚）、`蓝牙`（5 项）、`系统`（3 项），以及名字与 F103 一致的基础外设 `引脚/ADC/定时器/总线`；只在 `boards/esp32c3` 登记 |
 | 语言卡 | [docs/语言卡.md](docs/语言卡.md) + [spec/langcard.json](spec/langcard.json)，由操作码/原生表/内建/错误码渲染；`--check-langcard` 防漂移 |
 | 规范校验 | `--check-native`、`--check-langcard` 进构建链路，头文件或语言卡落后于规范即失败 |
 | 可复现工具链 | `tools/toolchains/toolchain.lock.json` + `tools/fetch-toolchain.ps1`，按锁文件哈希安装 |
@@ -100,7 +100,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware.ps1 -Example board
 仓库里还留着一份 GD32F407 的板级骨架（`-Board gd32f407`），但它不在路线图内、也不参与任何验证。
 第二块板的验证由 ESP32-C3 承担，见下。
 
-#### ESP32-C3（RISC-V，LI044–LI049）
+#### ESP32-C3（RISC-V，LI044–LI050）
 
 ```powershell
 # 一次性装 ESP-IDF（仓库外，约 2–3 GB）；版本与 CI 一致为 v5.4.4
@@ -122,14 +122,17 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 - 联网应用层（LI049）：`网络请求` 支持超时、重试与 `chunked`；`导入 消息` 是 MQTT 客户端（`mqtt://` 与
   `mqtts://`，TLS 用芯片内置根证书包）；JSON 用纯砾源码包 `标准库/JSON`（编码/解码，固件 0 B）。
   示例 `examples\board\消息实验.jsh`、`examples\board\HTTP请求.jsh`。
-- 分区（LI049 起）：TLS 之后应用镜像约 1.66 MB，IDF 默认的 1.5 MB 单应用分区放不下，改用
-  `boards\esp32c3\partitions.csv`（应用 **3 MB**，nvs 24 KB + phy_init 4 KB）；双 OTA 分区与回滚留给 LI050。
+- 分区与 OTA（LI050）：`boards\esp32c3\partitions.csv` 是**双 OTA 槽**（`ota_0` / `ota_1` 各 0x1F0000 ≈ 1.94 MB，
+  nvs 16 KB + otadata 8 KB + phy_init 4 KB），并开启 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`。
+  构建同时产出 `jishi_esp32c3.ota.bin` 与 `ota.json`（长度、sha256）；`导入 升级` 用 `升级网址` 下载镜像、
+  `升级重启` 生效、`升级回滚` 回旧槽。断电回滚用 `-NoConfirm` 构建（镜像保持 pending-verify，复位即回滚）。
+  示例 `examples\board\OTA实验.jsh`、`examples\board\OTA回滚.jsh`。
 - 板上性能基线（LI046）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载；
   160 MHz 单核 RISC-V 实测 循环 30 万次 2.54 s、fib(23) 0.84 s、类 10 万次方法调用 1.53 s（约 1.6–2.0 MIPS），详见 [docs/性能基准.md](docs/性能基准.md) §4.1。
-- 体积基线（LI048，LI049 更新）：`外设自检` 应用镜像 **1 662 656 B / 3 145 728 B 应用分区（52.85%）**，
-  静态 RAM **75 948 B**（.dram0.data 13 916 + .dram0.bss 62 032，片内 400 KB 由 IDF 动态分配）；
+- 体积基线（LI048 起，LI050 更新）：`外设自检` 应用镜像 **1 711 840 B / 2 031 616 B 单槽（84.26%，每槽 0x1F0000）**，
+  静态 RAM **76 156 B**（.dram0.data 13 916 + .dram0.bss 62 240，片内 400 KB 由 IDF 动态分配）；
   基线入库在 `tools\size-baseline\esp32c3.json`，对比命令 `tools\size-report.ps1 -Board esp32c3`。
-  MQTT + TLS 让镜像比 LI048 的 1 462 640 B 增加约 196 KB。
+  MQTT + TLS 让镜像比 LI048 的 1 462 640 B 增加约 196 KB，OTA（esp_https_ota）再加约 49 KB。
 - 构建脚本会把源码镜像到纯 ASCII 暂存目录再编译：riscv32-esp-elf-gcc 在 Windows 上不接受含中文的绝对路径
   （命令行和 `.ninja_deps`/`.rsp` 都一样），ccache 也会因此崩，脚本已关掉 ccache。
 - 产物：`build\esp32c3\jishi_esp32c3.bin`（应用）、`jishi_esp32c3.elf/.map`、`bootloader.bin`、`partition-table.bin`；
@@ -293,14 +296,22 @@ python -m esptool -c esp32c3 -p COM6 -b 460800 `
   --flash_mode dio --flash_size 4MB --flash_freq 80m `
   0x0 build\esp32c3\bootloader.bin `
   0x8000 build\esp32c3\partition-table.bin `
+  0xd000 build\esp32c3\ota_data_initial.bin `
   0x10000 build\esp32c3\jishi_esp32c3.bin
 ```
+
+- 双 OTA 布局下 `0xd000` 的 otadata 决定从哪一槽启动；空片烧录要写 `ota_data_initial.bin`（构建已带出）。
 
 - 片内 Flash 只能 **DIO**（QIO 在二级引导 `ets_loader` 处复位），所以固定 `--flash_mode dio`。
 - 串口就是插 Type-C 后出现的那个 USB 虚拟串口，波特率只影响烧录，不影响程序输出。
 - Release 页的附件按板卡命名：`jishi-f103-class.{bin,hex,elf,map}`、
-  `jishi-esp32c3-periph.{bin,elf,map}`、`jishi-esp32c3-bootloader.bin`、`jishi-esp32c3-partition-table.bin`；
+  `jishi-esp32c3-periph.{bin,elf,map,ota.bin}`、`jishi-esp32c3-ota.json`、`jishi-esp32c3-bootloader.bin`、
+  `jishi-esp32c3-partition-table.bin`、`jishi-esp32c3-otadata.bin`；
   文件名里的 `class` / `periph` 对应内嵌示例 `类` 与 `board/外设自检`。
+- OTA 升级（LI050）：电脑上起一个静态服务 `python -m http.server 8000 --directory build\esp32c3`，
+  把 `examples\board\OTA实验.jsh` 的地址改成电脑 IP、热点改成板子能连的 Wi-Fi，烧进去后运行；
+  升级成功会重启到另一槽。断电回滚验证用 `tools\build-firmware-esp32c3.ps1 -NoConfirm` 构建的新镜像，
+  升级后直接断电/复位，bootloader 会回到旧槽（串口横幅的「运行分区」会变化）。
 
 ### 3.3 接线
 
@@ -394,7 +405,7 @@ docs/                      路径图、字节码规格、原生函数表、调�
 |------|------|
 | [tools/build.ps1](tools/build.ps1) | 主机构建 + 六套回归（`-SkipTests` 跳过回归，`-SkipPackages` 跳过包用例） |
 | [tools/build-firmware.ps1](tools/build-firmware.ps1) | 交叉编译固件（`-Example 名字` 切换示例；`-Latency` 生成 DWT 延迟取证构建） |
-| [tools/build-firmware-esp32c3.ps1](tools/build-firmware-esp32c3.ps1) | ESP32-C3 固件（`-Example` / `-Flash -Port`；自动带出 bootloader 与分区表） |
+| [tools/build-firmware-esp32c3.ps1](tools/build-firmware-esp32c3.ps1) | ESP32-C3 固件（`-Example` / `-Flash -Port`；自动带出 bootloader、分区表与 OTA 镜像；`-NoConfirm` 出断电回滚取证镜像） |
 | [tools/flash-firmware.ps1](tools/flash-firmware.ps1) | SWD 烧录（默认预览，`-Apply` 才写） |
 | [tools/capture-serial.ps1](tools/capture-serial.ps1) | 串口录制到 `build\uart\`（`-Port` / `-Seconds` / `-Out`） |
 | [tools/test.ps1](tools/test.ps1) | 输出回归（逐字节对比 `tests\expected`，62/62） |
@@ -461,6 +472,8 @@ ADC 满量程（PA0 接 3V3 读 4095 / 3300 mV，末位 4094 属正常抖动）�
   （不做自定义 CA 与双向认证），不支持遗嘱/保留消息参数；`0` 超时不是「永远等」，`消息接收(0)` 是不阻塞取一次。
 - ESP32-C3 的 HTTP 客户端：只支持 `http://`（不做 HTTPS），重试只针对连接失败或空响应；
   正文上限 512 字节，超出截断，分块响应按解码后的正文字节计。
+- ESP32-C3 的 `升级`：只做整包应用镜像（`.ota.bin`），不做差分与版本比对；`升级网址` 支持 `http://` 与
+  `https://`，但没有自定义签名校验（只依赖 ESP-IDF 的镜像校验与槽校验），生产环境要另加签名或走 HTTPS 固定证书。
 
 ---
 

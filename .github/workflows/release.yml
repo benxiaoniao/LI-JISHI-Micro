@@ -116,8 +116,15 @@ jobs:
           Copy-Item build/esp32c3/jishi_esp32c3.bin dist/jishi-esp32c3-periph.bin
           Copy-Item build/esp32c3/jishi_esp32c3.elf dist/jishi-esp32c3-periph.elf
           Copy-Item build/esp32c3/jishi_esp32c3.map dist/jishi-esp32c3-periph.map
+          Copy-Item build/esp32c3/jishi_esp32c3.ota.bin dist/jishi-esp32c3-periph.ota.bin
           Copy-Item build/esp32c3/bootloader.bin dist/jishi-esp32c3-bootloader.bin
           Copy-Item build/esp32c3/partition-table.bin dist/jishi-esp32c3-partition-table.bin
+          Copy-Item build/esp32c3/ota_data_initial.bin dist/jishi-esp32c3-otadata.bin
+          # 清单里的文件名跟着发布附件名改，哈希与长度保持有效
+          $m = Get-Content build/esp32c3/ota.json -Raw | ConvertFrom-Json
+          $m.file = "jishi-esp32c3-periph.ota.bin"
+          $json = (($m | ConvertTo-Json) -replace "`r`n", "`n") + "`n"
+          [IO.File]::WriteAllText("dist/jishi-esp32c3-ota.json", $json, (New-Object System.Text.UTF8Encoding($false)))
 
       - name: 上传临时产物
         uses: actions/upload-artifact@v4
@@ -152,7 +159,7 @@ jobs:
             | STM32F103C8T6 | `jishi-f103-class.bin` / `.hex` | SWD（ST-LINK）：`0x08000000`，或 `tools\flash-firmware.ps1 -Apply` |
             | ESP32-C3 | `jishi-esp32c3-periph.bin` | esptool：应用写 `0x10000`（另需 bootloader `0x0`、分区表 `0x8000`） |
 
-            ESP32-C3 一次写三个文件：
+            ESP32-C3 一次写四个文件：
 
             ```
             python -m esptool -c esp32c3 -p COM6 -b 460800 ^
@@ -160,7 +167,11 @@ jobs:
               --flash_mode dio --flash_size 4MB --flash_freq 80m ^
               0x0 jishi-esp32c3-bootloader.bin ^
               0x8000 jishi-esp32c3-partition-table.bin ^
+              0xd000 jishi-esp32c3-otadata.bin ^
               0x10000 jishi-esp32c3-periph.bin
             ```
+
+            `jishi-esp32c3-periph.ota.bin` 是 OTA 载荷（配 `jishi-esp32c3-ota.json` 校验），
+            可用 `导入 升级` 的 `升级网址` 从局域网 HTTP 服务下载升级。
 
             串口与接线见仓库 README「3. 烧录与串口」。`jishi-f103-class.map` 与 `jishi-esp32c3-periph.map` 是链接映射，用于体积归因。

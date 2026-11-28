@@ -16,6 +16,8 @@ param(
     [string]$Stage = "$env:TEMP\jishi-esp32c3-src",
     # 只生成字节码，不跑 idf.py
     [switch]$NoBuild,
+    # OTA 断电回滚取证：不自动确认新固件（镜像保持 pending-verify）
+    [switch]$NoConfirm,
     # 构建后直接烧录
     [switch]$Flash,
     [string]$Port = "COM6"
@@ -98,20 +100,42 @@ try {
     $build = Join-Path $Stage "build/idf"
     $blob = Join-Path $Stage "blob/jm_blob.c"
 
-    & idf.py -C $proj -B $build -D "JISHI_BLOB_C=$blob" -D "IDF_CCACHE_ENABLE=OFF" build
+    & idf.py -C $proj -B $build -D "JISHI_BLOB_C=$blob" -D "IDF_CCACHE_ENABLE=OFF" -D ("JM_OTA_NO_CONFIRM=" + $(if ($NoConfirm) { "1" } else { "0" })) build
     if ($LASTEXITCODE -ne 0) { throw "idf.py 构建失败" }
 
     foreach ($name in @("jishi_esp32c3.bin", "jishi_esp32c3.elf", "jishi_esp32c3.map")) {
         $p = Join-Path $build $name
         if (Test-Path $p) { Copy-Item $p (Join-Path $out $name) -Force }
     }
-    # 发布/手工烧录还需要引导与分区表：一起拷到产物目录，方便按偏移写三个文件。
+    # 发布/手工烧录还需要引导、分区表与初始 otadata：一起拷到产物目录。
+    # 双 OTA 布局下 otadata（0xd000）决定从哪一槽启动，空片必须写入初始值。
     foreach ($pair in @(
         @{ src = "bootloader/bootloader.bin"; dst = "bootloader.bin" },
-        @{ src = "partition_table/partition-table.bin"; dst = "partition-table.bin" }
+        @{ src = "partition_table/partition-table.bin"; dst = "partition-table.bin" },
+        @{ src = "ota_data_initial.bin"; dst = "ota_data_initial.bin" }
     )) {
         $p = Join-Path $build $pair.src
         if (Test-Path $p) { Copy-Item $p (Join-Path $out $pair.dst) -Force }
+    }
+
+    # OTA 镜像：应用镜像原样即 OTA 载荷（写进非运行槽），另出清单记录长度与哈希。
+    $appBin = Join-Path $out "jishi_esp32c3.bin"
+    if (Test-Path $appBin) {
+        $otaBin = Join-Path $out "jishi_esp32c3.ota.bin"
+        Copy-Item $appBin $otaBin -Force
+        $otaSize = (Get-Item $otaBin).Length
+        $manifest = [ordered]@{
+            schema = "jishi.ota/1"
+            board = "esp32c3"
+            file = "jishi_esp32c3.ota.bin"
+            size = $otaSize
+            sha256 = (Get-FileHash $otaBin -Algorithm SHA256).Hash.ToLower()
+            no_confirm = [bool]$NoConfirm
+        }
+        $json = (($manifest | ConvertTo-Json) -replace "`r`n", "`n") + "`n"
+        [System.IO.File]::WriteAllText((Join-Path $out "ota.json"), $json,
+            (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host ("OTA 镜像：" + $otaBin + "（" + $otaSize + " B）")
     }
     Write-Host ("固件产物：" + (Join-Path $root $out) + "\jishi_esp32c3.bin")
 

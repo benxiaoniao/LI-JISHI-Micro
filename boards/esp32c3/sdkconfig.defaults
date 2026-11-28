@@ -4,10 +4,13 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # 4 MB 内置 Flash（实测 XMC）。
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
-# 单应用分区：默认的 1.5 MB 放不下 MQTT + TLS，改用自定义分区表（应用 3 MB）。
-# 双 OTA 分区与回滚在 LI050 再补。
+# 双 OTA 分区（ota_0 / ota_1，各 0x1F0000）；分区表在 partitions.csv。
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# OTA 回滚：新固件首次启动是 pending-verify，应用确认后才算有效；
+# 未确认就复位，bootloader 会回到旧槽（LI050 的断电回滚验收靠这条）。
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # 1 kHz 节拍，和 JMK 的 1 ms 时基对齐。
 CONFIG_FREERTOS_HZ=1000
 

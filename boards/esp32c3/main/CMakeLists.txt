@@ -40,5 +40,14 @@ idf_component_register(
         mqtt
         esp-tls
         mbedtls
+        app_update
+        esp_https_ota
+        esp_http_client
         bt
 )
+
+# 断电回滚取证：-DJM_OTA_NO_CONFIRM=1 时 main 不自动确认新固件，
+# 镜像保持 pending-verify，复位后 bootloader 会回到旧槽。
+if(JM_OTA_NO_CONFIRM)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE JM_OTA_NO_CONFIRM=1)
+endif()

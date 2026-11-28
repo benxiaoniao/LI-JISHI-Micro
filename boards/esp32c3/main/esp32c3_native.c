@@ -16,6 +16,9 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_crt_bundle.h"
+#include "esp_ota_ops.h"
+#include "esp_https_ota.h"
+#include "esp_http_client.h"
 #include "nvs_flash.h"
 #include "mqtt_client.h"
 
@@ -780,6 +783,92 @@ static int n_mqtt_disconnect(JmStateRef st, const JmValue *args, uint8_t nargs, 
     s_mqtt_connected = false;
     s_mqtt_topic[0] = '\0';
     s_mqtt_msg_len = 0;
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+/* ---------------- OTA（esp_https_ota + 双槽回滚） ---------------- */
+
+static int n_ota_url(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *url = NULL;
+    uint32_t url_len = 0;
+    static char url_buf[192];
+
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "升级网址需要一个参数：网址");
+    }
+    if (jm_value_text(args[0], &url, &url_len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "升级网址的网址必须是文本");
+    }
+    if (url_len < 8 || url_len >= sizeof(url_buf)) {
+        return jm_native_fail(st, JM_NE_PARAM, "网址 8–191 字节");
+    }
+    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) {
+        return jm_native_fail(st, JM_NE_PARAM, "只支持 http:// 或 https:// 网址");
+    }
+    if (!s_got_ip) {
+        *out = jm_value_int(1);
+        return JM_NATIVE_OK;
+    }
+    memcpy(url_buf, url, url_len);
+    url_buf[url_len] = '\0';
+
+    esp_http_client_config_t http_cfg;
+    memset(&http_cfg, 0, sizeof(http_cfg));
+    http_cfg.url = url_buf;
+    http_cfg.timeout_ms = 20000;
+    http_cfg.keep_alive_enable = false;
+    http_cfg.crt_bundle_attach = esp_crt_bundle_attach;
+
+    esp_https_ota_config_t ota_cfg;
+    memset(&ota_cfg, 0, sizeof(ota_cfg));
+    ota_cfg.http_config = &http_cfg;
+
+    esp_err_t err = esp_https_ota(&ota_cfg);
+    *out = jm_value_int(err == ESP_OK ? 0 : 2);
+    return JM_NATIVE_OK;
+}
+
+static int n_ota_confirm(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    *out = jm_value_int(err == ESP_OK ? 0 : 4);
+    return JM_NATIVE_OK;
+}
+
+static int n_ota_rollback(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+    *out = jm_value_int(err == ESP_OK ? 0 : 4);
+    return JM_NATIVE_OK;
+}
+
+static int n_ota_slot(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    const esp_partition_t *p = esp_ota_get_running_partition();
+    int slot = -1;
+    if (p != NULL && p->type == ESP_PARTITION_TYPE_APP) {
+        if (p->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0) {
+            slot = 0;
+        } else if (p->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) {
+            slot = 1;
+        }
+    }
+    *out = jm_value_int(slot);
+    return JM_NATIVE_OK;
+}
+
+static int n_ota_reboot(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    esp_restart();
     *out = jm_value_int(0);
     return JM_NATIVE_OK;
 }
@@ -1647,6 +1736,10 @@ static const JmNativeEntry MQTT_TABLE[] = {
     ESP32C3_MQTT_TABLE_INIT
 };
 
+static const JmNativeEntry OTA_TABLE[] = {
+    ESP32C3_OTA_TABLE_INIT
+};
+
 /*
  * 基础外设：名字与参数个数和 compiler/src/native_spec.rs 里的 `引脚/ADC/定时器/总线` 完全一致，
  * 只是实现换成 ESP32-C3 的驱动。这里手写表项（不用生成宏），因为规格里的表名/C 前缀属于 F103 侧。
@@ -1694,6 +1787,9 @@ int esp32c3_native_register(void) {
         return -1;
     }
     if (jm_native_register(MQTT_TABLE, (uint8_t)ESP32C3_MQTT_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(OTA_TABLE, (uint8_t)ESP32C3_OTA_ENTRY_COUNT) != 0) {
         return -1;
     }
     if (jm_native_register(GPIO_TABLE, (uint8_t)(sizeof(GPIO_TABLE) / sizeof(GPIO_TABLE[0]))) != 0) {

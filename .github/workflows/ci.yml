@@ -157,6 +157,9 @@ jobs:
             build/esp32c3/jishi_esp32c3.map
             build/esp32c3/bootloader.bin
             build/esp32c3/partition-table.bin
+            build/esp32c3/ota_data_initial.bin
+            build/esp32c3/jishi_esp32c3.ota.bin
+            build/esp32c3/ota.json
             build/esp32c3/size-report.json
           if-no-files-found: warn
 

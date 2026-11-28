@@ -389,6 +389,17 @@
         {"name": "消息发布", "min_args": 2, "max_args": 2, "doc": "消息发布(主题, 正文)：向主题发布一条 QoS 1 消息（正文 ≤256 字节）。成功返回 0；未连接返回 1；未启动返回 2；发送失败返回 3。"},
         {"name": "消息断开", "min_args": 0, "max_args": 0, "doc": "消息断开()：停止并销毁 MQTT 客户端，返回 0（未启动也返回 0）。"}
       ]
+    },
+    {
+      "module": "升级",
+      "table": "esp32c3_ota",
+      "entries": [
+        {"name": "升级网址", "min_args": 1, "max_args": 1, "doc": "升级网址(网址)：用 esp_https_ota 从 http:// 或 https:// 下载应用镜像（构建产物的 .ota.bin），写入非运行槽并把启动槽切过去；https 用芯片内置根证书包。返回 0 成功（未重启）；1 未联网；2 下载/校验失败；3 参数错误。成功后用 升级重启 生效。仅 ESP32-C3 实现。"},
+        {"name": "升级确认", "min_args": 0, "max_args": 0, "doc": "升级确认()：把当前运行槽标记为有效并取消回滚（CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE 下，新固件首次启动是 pending-verify）。普通固件由 main 自动确认，只有 -NoConfirm 构建才需要砾代码手动调用。返回 0。"},
+        {"name": "升级回滚", "min_args": 0, "max_args": 0, "doc": "升级回滚()：把当前槽标记为无效并立即重启，回到升级前的槽。断电回滚也走同一机制（未确认就复位）。正常情况不返回；失败返回 4。"},
+        {"name": "升级分区", "min_args": 0, "max_args": 0, "doc": "升级分区()：返回当前运行的 OTA 槽号（0 = ota_0，1 = ota_1），用于升级前后对比。"},
+        {"name": "升级重启", "min_args": 0, "max_args": 0, "doc": "升级重启()：立即重启，让刚写入并切换的槽生效。正常情况不返回。"}
+      ]
     }
   ],
   "task_module": {
