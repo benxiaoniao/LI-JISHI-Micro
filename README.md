@@ -143,10 +143,11 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   注意：深睡紧贴的最后一行打印会随 USB 掉电压掉，取证要看时间线。
 - 板上性能基线（LI046）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载；
   160 MHz 单核 RISC-V 实测 循环 30 万次 2.54 s、fib(23) 0.84 s、类 10 万次方法调用 1.53 s（约 1.6–2.0 MIPS），详见 [docs/性能基准.md](docs/性能基准.md) §4.1。
-- 体积基线（LI048 起，LI051 更新）：`外设自检` 应用镜像 **1 713 936 B / 2 031 616 B 单槽（84.36%，每槽 0x1F0000）**，
-  静态 RAM **76 356 B**（.dram0.data 13 916 + .dram0.bss 62 440，片内 400 KB 由 IDF 动态分配）；
+- 体积基线（LI048 起，LI053 更新）：`外设自检` 应用镜像 **1 721 920 B / 2 031 616 B 单槽（84.76%，每槽 0x1F0000）**，
+  静态 RAM **76 516 B**（.dram0.data 14 020 + .dram0.bss 62 496，片内 400 KB 由 IDF 动态分配）；
   基线入库在 `tools\size-baseline\esp32c3.json`，对比命令 `tools\size-report.ps1 -Board esp32c3`。
-  MQTT + TLS 让镜像比 LI048 的 1 462 640 B 增加约 196 KB，OTA（esp_https_ota）再加约 49 KB。
+  MQTT + TLS 让镜像比 LI048 的 1 462 640 B 增加约 196 KB，OTA（esp_https_ota）再加约 49 KB；
+  LI053 把解释器热点搬进 IRAM 后 Flash 再 +7 984 B（`.iram0.text` 142 876 B），换回三个基准负载 1.17×。
 - 构建脚本会把源码镜像到纯 ASCII 暂存目录再编译：riscv32-esp-elf-gcc 在 Windows 上不接受含中文的绝对路径
   （命令行和 `.ninja_deps`/`.rsp` 都一样），ccache 也会因此崩，脚本已关掉 ccache。
 - 产物：`build\esp32c3\jishi_esp32c3.bin`（应用）、`jishi_esp32c3.elf/.map`、`bootloader.bin`、`partition-table.bin`；
