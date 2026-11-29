@@ -23,10 +23,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "heap_probe 构建失败" }
 
     $probe = Join-Path $root ("build/heap/heap_probe" + $ExeSuffix)
+    # 编译与运行都用 ASCII 文件名：CI 上原生程序拿到的中文路径会被转成 "?"（与固件构建里的 ASCII 暂存目录同理）。
+    $i = 0
     Get-ChildItem "tests/bench/heap" -Filter "*.jsh" | Sort-Object Name | ForEach-Object {
+        $i++
         $name = $_.BaseName
-        $jmb = "build/heap/" + $name + ".jmb"
-        & $micc $_.FullName -o $jmb | Out-Null
+        $src = "build/heap/case$i.jsh"
+        $jmb = "build/heap/case$i.jmb"
+        Copy-Item $_.FullName $src -Force
+        & $micc $src -o $jmb | Out-Null
         if ($LASTEXITCODE -ne 0) { throw ("编译失败：" + $_.Name) }
         $line = (& $probe $jmb 2>&1 | Out-String).Trim()
         Write-Host ("  " + $name.PadRight(10) + " " + $line)
