@@ -39,6 +39,32 @@ try {
             $fail++
         }
     }
+    # ---------- LI065：--super 超指令（与普通产物逐字同输出） ----------
+    foreach ($name in @("循环", "类")) {
+        $src = "examples/" + $name + ".jsh"
+        $gold = "tests/expected/" + $name + ".txt"
+        if ((-not (Test-Path $src)) -or (-not (Test-Path $gold))) { continue }
+        $total++
+        $jmb = "build/" + $name + "-super.jmb"
+        & $micc $src --super -o $jmb | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host ("[不通过] --super 编译 " + $name)
+            $fail++
+            continue
+        }
+        $actual = ((& $jmrun $jmb 2>&1 | Out-String).TrimEnd() -replace "`r`n", "`n")
+        $want = ((Get-Content $gold -Raw -Encoding UTF8).TrimEnd() -replace "`r`n", "`n")
+        if ($actual -eq $want) {
+            Write-Host ("[通过] --super " + $name)
+        } else {
+            Write-Host ("[不通过] --super " + $name)
+            Write-Host "--- 期望 ---"
+            Write-Host $want
+            Write-Host "--- 实际 ---"
+            Write-Host $actual
+            $fail++
+        }
+    }
     # ---------- N6：--emit-blob（固件内嵌字节数组） ----------
     $blobJmb = "build/你好.jmb"
     if (Test-Path $blobJmb) {

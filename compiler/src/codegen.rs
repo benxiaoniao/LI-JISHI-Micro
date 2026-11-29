@@ -105,6 +105,8 @@ struct Builder {
     no_assert: bool,
     /// `--strict-type`：校验类型标注（默认关闭，保持宽松）。
     strict: bool,
+    /// `--super`（LI065 原型）：把 `全局 += 常量` 合成超指令 OP_ADD_GLOBAL_IMM。
+    super_ops: bool,
     /// 顶层函数签名（名字 → 参数/返回类型标注）。
     func_sigs: HashMap<String, FuncSig>,
     /// 类下标 + 方法名 → 签名。
@@ -151,6 +153,7 @@ impl Builder {
             enums: HashMap::new(),
             no_assert: false,
             strict: false,
+            super_ops: false,
             func_sigs: HashMap::new(),
             method_sigs: HashMap::new(),
             init_sigs: HashMap::new(),
@@ -893,8 +896,48 @@ fn emit_load_name(
     Ok(())
 }
 
-fn store_name(fs: &mut FnState, b: &mut Builder, name: &str, line: u32, col: u32) -> Result<()> {
+/// LI065：`名字 += 整数常量` 且名字是全局时，合成 `OP_ADD_GLOBAL_IMM`。
+/// 返回 `true` 表示已经生成字节码（调用方不要再走普通的“算表达式 + 存名字”）。
+fn try_fuse_add_global_imm(
+    fs: &mut FnState,
+    b: &mut Builder,
+    name: &str,
+    e: &Expr,
+    line: u32,
+    col: u32,
+) -> Result<bool> {
+    let ExprKind::Bin(BinOp::Add, lhs, rhs) = &e.kind else {
+        return Ok(false);
+    };
+    let ExprKind::Name(target) = &lhs.kind else {
+        return Ok(false);
+    };
+    let ExprKind::Int(delta) = rhs.kind else {
+        return Ok(false);
+    };
+    if target != name {
+        return Ok(false);
+    }
+    // 与 store_name 同一套名字校验：保留名/枚举名不能当变量赋值。
     reject_enum_name(b, name, line, col)?;
+    if native_spec::entry(name).is_some() || vm_spec::reserved(name) {
+        return Err(CompileError::new(
+            "E115",
+            line,
+            col,
+            format!("原生/任务函数名「{}」是保留名，不能声明或赋值", name),
+        ));
+    }
+    let Res::Global(g) = resolve(fs, b, name, line, col)? else {
+        // 局部变量/捕获变量不在此列：局部槽访问已经很快，超指令先只覆盖全局。
+        return Ok(false);
+    };
+    let k = b.const_int(delta, line, col)?;
+    fs.emit_u8u8(OP_ADD_GLOBAL_IMM, g, k);
+    Ok(true)
+}
+
+fn store_name(fs: &mut FnState, b: &mut Builder, name: &str, line: u32, col: u32) -> Result<()> {    reject_enum_name(b, name, line, col)?;
     if native_spec::entry(name).is_some() || vm_spec::reserved(name) {
         return Err(CompileError::new(
             "E115",
@@ -1333,6 +1376,7 @@ pub fn compile(
     spans: &[(usize, usize, u8)],
     no_assert: bool,
     strict_type: bool,
+    super_ops: bool,
 ) -> Result<Program> {
     // 先汇总顶层导入：`导入 模块` 是纯编译期声明，不生成字节码，
     // 但模块里的原生名字会进入本文件的名字作用域（供静态检查）。
@@ -1374,6 +1418,7 @@ pub fn compile(
     let mut b = Builder::new();
     b.no_assert = no_assert;
     b.strict = strict_type;
+    b.super_ops = super_ops;
     b.declared = collect_declared(stmts);
     collect_func_sigs(&mut b, stmts);
     let module_name = b.intern_name("<模块>", 1, 1)?;
@@ -2300,6 +2345,10 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             store_name(fs, b, name, s.line, e.col)?;
         }
         StmtKind::Assign(name, e) => {
+            // LI065 原型：`全局 += 整数常量` 合成一条超指令（默认关闭，见 `--super`）。
+            if b.super_ops && try_fuse_add_global_imm(fs, b, name, e, s.line, e.col)? {
+                return Ok(());
+            }
             compile_expr(fs, b, e)?;
             store_name(fs, b, name, s.line, e.col)?;
         }

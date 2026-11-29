@@ -32,6 +32,8 @@ struct Opts {
     no_assert: bool,
     /// `--strict-type`：编译时校验类型标注。
     strict_type: bool,
+    /// `--super`（LI065 原型）：启用超指令融合。
+    super_ops: bool,
     index: Option<String>,
     /// `--公钥`：OpenSSH allowed_signers 允许列表；给了就要求索引带签名且校验通过。
     pubkey: Option<PathBuf>,
@@ -51,6 +53,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opt
     let mut strip_debug = false;
     let mut no_assert = false;
     let mut strict_type = false;
+    let mut super_ops = false;
     let mut index = None;
     let mut pubkey = None;
     let mut identity = String::from("li");
@@ -101,6 +104,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opt
             "--strip-debug" => strip_debug = true,
             "--no-assert" => no_assert = true,
             "--strict-type" => strict_type = true,
+            "--super" => super_ops = true,
             "-h" | "--help" => {
                 return Err(usage_err("micc pack / micc install / micc hash / micc verify"))
             }
@@ -115,6 +119,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opt
         strip_debug,
         no_assert,
         strict_type,
+        super_ops,
         index,
         pubkey,
         identity,
@@ -291,6 +296,7 @@ fn do_pack(args: &[String]) -> Result<()> {
         &merged.spans,
         opts.no_assert,
         opts.strict_type,
+        opts.super_ops,
     )?;
 
     let class_fields = pack_merge::class_field_counts(&merged.stmts);

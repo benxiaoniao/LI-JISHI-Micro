@@ -20,7 +20,9 @@ param(
     [switch]$NoConfirm,
     # 构建后直接烧录
     [switch]$Flash,
-    [string]$Port = "COM6"
+    [string]$Port = "COM6",
+    # 额外传给 micc 的参数（如 -MiccArgs --super），用于 A/B 对照实验
+    [string[]]$MiccArgs = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,7 +64,7 @@ try {
 
     Write-Host "== 3/4 编译示例并生成内嵌数组"
     $srcJsh = if ($ExampleFile -ne "") { $ExampleFile } else { "examples/" + $Example + ".jsh" }
-    & $micc $srcJsh -o "$out/app.jmb" --strip-debug | Out-Null
+    & $micc $srcJsh -o "$out/app.jmb" --strip-debug @MiccArgs | Out-Null
     if ($LASTEXITCODE -ne 0) { throw ("编译失败：" + $srcJsh) }
     & $micc --emit-blob "$out/app.jmb" -o "$out/jm_blob.c"
     if ($LASTEXITCODE -ne 0) { throw "生成 jm_blob.c 失败" }
