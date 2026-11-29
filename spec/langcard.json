@@ -2,7 +2,7 @@
   "schema": "jishi.langcard/1",
   "lang_version": "Micro Core v0",
   "bytecode_magic": "JMB1",
-  "bytecode_version": 5,
+  "bytecode_version": 6,
   "native_abi_version": 2,
   "abi_version": "JMB1",
   "abi_version_note": "已弃用：字节码版本看 bytecode_version，Native ABI 看 native_abi_version；abi_version 仅保留给旧消费者。",

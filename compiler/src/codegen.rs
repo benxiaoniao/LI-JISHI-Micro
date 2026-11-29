@@ -105,7 +105,7 @@ struct Builder {
     no_assert: bool,
     /// `--strict-type`：校验类型标注（默认关闭，保持宽松）。
     strict: bool,
-    /// `--super`（LI065 原型）：把 `全局 += 常量` 合成超指令 OP_ADD_GLOBAL_IMM。
+    /// LI065 超指令：把 `名字 = 名字 ± 常量` 合成一条指令（默认开，`--no-super` 关闭）。
     super_ops: bool,
     /// 顶层函数签名（名字 → 参数/返回类型标注）。
     func_sigs: HashMap<String, FuncSig>,
@@ -153,7 +153,7 @@ impl Builder {
             enums: HashMap::new(),
             no_assert: false,
             strict: false,
-            super_ops: false,
+            super_ops: true,
             func_sigs: HashMap::new(),
             method_sigs: HashMap::new(),
             init_sigs: HashMap::new(),
@@ -896,9 +896,10 @@ fn emit_load_name(
     Ok(())
 }
 
-/// LI065：`名字 += 整数常量` 且名字是全局时，合成 `OP_ADD_GLOBAL_IMM`。
-/// 返回 `true` 表示已经生成字节码（调用方不要再走普通的“算表达式 + 存名字”）。
-fn try_fuse_add_global_imm(
+/// LI065：`名字 = 名字 ± 整数常量` 合成一条超指令。返回 `true` 表示已经生成字节码
+/// （调用方不要再走普通的「算表达式 + 存名字」）。`-=` 通过编译期取负复用加法指令。
+/// 只在非严格模式下启用：`--strict-type` 的类型诊断在普通路径里，融合会绕过它。
+fn try_fuse_imm(
     fs: &mut FnState,
     b: &mut Builder,
     name: &str,
@@ -906,8 +907,16 @@ fn try_fuse_add_global_imm(
     line: u32,
     col: u32,
 ) -> Result<bool> {
-    let ExprKind::Bin(BinOp::Add, lhs, rhs) = &e.kind else {
+    if b.strict {
         return Ok(false);
+    }
+    let ExprKind::Bin(op, lhs, rhs) = &e.kind else {
+        return Ok(false);
+    };
+    let negate = match op {
+        BinOp::Add => false,
+        BinOp::Sub => true,
+        _ => return Ok(false),
     };
     let ExprKind::Name(target) = &lhs.kind else {
         return Ok(false);
@@ -918,7 +927,17 @@ fn try_fuse_add_global_imm(
     if target != name {
         return Ok(false);
     }
-    // 与 store_name 同一套名字校验：保留名/枚举名不能当变量赋值。
+    // 取负后越界（如 `x - (-268435456)`）就不融合，交给普通路径报 E110。
+    let folded = if negate { -delta } else { delta };
+    if negate && !(-(1i64 << 28)..=(1i64 << 28) - 1).contains(&folded) {
+        return Ok(false);
+    }
+    // 顺序与普通路径一致：读名字（E112）→ 常量（E110）→ 枚举名（E139）→ 保留名（E115）。
+    let res = resolve(fs, b, name, line, col)?;
+    if let Res::Global(_) = &res {
+        check_std_import(fs, b, name, line, col)?;
+    }
+    let k = b.const_int(folded, line, col)?;
     reject_enum_name(b, name, line, col)?;
     if native_spec::entry(name).is_some() || vm_spec::reserved(name) {
         return Err(CompileError::new(
@@ -928,12 +947,12 @@ fn try_fuse_add_global_imm(
             format!("原生/任务函数名「{}」是保留名，不能声明或赋值", name),
         ));
     }
-    let Res::Global(g) = resolve(fs, b, name, line, col)? else {
-        // 局部变量/捕获变量不在此列：局部槽访问已经很快，超指令先只覆盖全局。
-        return Ok(false);
-    };
-    let k = b.const_int(delta, line, col)?;
-    fs.emit_u8u8(OP_ADD_GLOBAL_IMM, g, k);
+    match res {
+        Res::Local(s) => fs.emit_u8u8(OP_ADD_LOCAL_IMM, s, k),
+        // 捕获变量只读：不融合，交给普通路径报 E117。
+        Res::Capture(_) => return Ok(false),
+        Res::Global(g) => fs.emit_u8u8(OP_ADD_GLOBAL_IMM, g, k),
+    }
     Ok(true)
 }
 
@@ -2345,8 +2364,8 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             store_name(fs, b, name, s.line, e.col)?;
         }
         StmtKind::Assign(name, e) => {
-            // LI065 原型：`全局 += 整数常量` 合成一条超指令（默认关闭，见 `--super`）。
-            if b.super_ops && try_fuse_add_global_imm(fs, b, name, e, s.line, e.col)? {
+            // LI065：`名字 = 名字 ± 整数常量` 合成一条超指令（`--no-super` 可关闭）。
+            if b.super_ops && try_fuse_imm(fs, b, name, e, s.line, e.col)? {
                 return Ok(());
             }
             compile_expr(fs, b, e)?;

@@ -1239,6 +1239,7 @@ JM_HOT int jm_execute(JmState *st) {
         s_disp[OP_STORE_GLOBAL] = &&L_store_global;
         s_disp[OP_BINOP] = &&L_binop;
         s_disp[OP_ADD_GLOBAL_IMM] = &&L_add_global_imm;
+        s_disp[OP_ADD_LOCAL_IMM] = &&L_add_local_imm;
         s_disp[OP_CMP] = &&L_cmp;
         s_disp[OP_JUMP] = &&L_jump;
         s_disp[OP_JUMP_IF_FALSE] = &&L_jump_if_false;
@@ -1319,6 +1320,7 @@ L_slow:
         case OP_STORE_GLOBAL: goto L_store_global;
         case OP_BINOP: goto L_binop;
         case OP_ADD_GLOBAL_IMM: goto L_add_global_imm;
+        case OP_ADD_LOCAL_IMM: goto L_add_local_imm;
         case OP_CMP: goto L_cmp;
         case OP_JUMP: goto L_jump;
         case OP_JUMP_IF_FALSE: goto L_jump_if_false;
@@ -2339,6 +2341,48 @@ L_slow:
         jm_release_fast(r);
         jm_release_fast(st->globals[g]);
         st->globals[g] = out;
+        VM_CONTINUE();
+    }
+    /* LI065 超指令：`局部 += 整数常量`（U8 局部槽, U8 常量下标）。与全局版同构。 */
+    L_add_local_imm: {
+        uint8_t a = code[ip++];
+        uint8_t k = code[ip++];
+        if (a >= cur_nlocals) {
+            VM_FAIL(E_LOCAL, "局部槽越界");
+        }
+        JmValue cur = st->stack[f->base + a];
+        if (cur == JM_UNDEF) {
+            VM_FAIL(E_LOCAL, "读取未初始化的局部变量");
+        }
+        if (k < st->nconsts && JM_TAG(cur) == JM_TAG_INT) {
+            const uint8_t *e = const_entry(st, k);
+            int32_t imm = (int32_t)rd32(e + 4);
+            if (e[0] == K_INT) {
+                if (imm < JM_INT_MIN || imm > JM_INT_MAX) {
+                    VM_FAIL(E_CONST, "整数常量超出 29 位");
+                }
+                int64_t res = (int64_t)jm_int(cur) + (int64_t)imm;
+                if (!int_range_ok(res)) {
+                    VM_FAIL(E_OVERFLOW, "整数溢出");
+                }
+                st->stack[f->base + a] = jm_v_int((int32_t)res);
+                VM_CONTINUE();
+            }
+        }
+        JmValue r, out;
+        if (load_const(st, k, &r)) {
+            goto fault;
+        }
+        jm_retain_fast(cur);
+        if (jm_binop(st, BIN_ADD, cur, r, &out)) {
+            jm_release_fast(cur);
+            jm_release_fast(r);
+            goto fault;
+        }
+        jm_release_fast(cur);
+        jm_release_fast(r);
+        jm_release_fast(st->stack[f->base + a]);
+        st->stack[f->base + a] = out;
         VM_CONTINUE();
     }
     L_cmp: {

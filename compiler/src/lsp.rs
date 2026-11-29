@@ -197,7 +197,7 @@ impl Server {
             .map(|p| crate::pack::display_path(&p))
             .unwrap_or_else(|| uri.to_string());
         let mut diags = Vec::new();
-        if let Err(e) = crate::compile_source_opts(&text, &[display], false, false, false, false) {
+        if let Err(e) = crate::compile_source_opts(&text, &[display], false, false, false, true) {
             let line = e.line.saturating_sub(1) as f64;
             let col = e.col.saturating_sub(1) as f64;
             let mut message = e.msg.clone();

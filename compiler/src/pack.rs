@@ -32,7 +32,7 @@ struct Opts {
     no_assert: bool,
     /// `--strict-type`：编译时校验类型标注。
     strict_type: bool,
-    /// `--super`（LI065 原型）：启用超指令融合。
+    /// LI065 超指令（默认开，`--no-super` 关闭）。
     super_ops: bool,
     index: Option<String>,
     /// `--公钥`：OpenSSH allowed_signers 允许列表；给了就要求索引带签名且校验通过。
@@ -53,7 +53,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opt
     let mut strip_debug = false;
     let mut no_assert = false;
     let mut strict_type = false;
-    let mut super_ops = false;
+    let mut super_ops = true;
     let mut index = None;
     let mut pubkey = None;
     let mut identity = String::from("li");
@@ -104,7 +104,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opt
             "--strip-debug" => strip_debug = true,
             "--no-assert" => no_assert = true,
             "--strict-type" => strict_type = true,
-            "--super" => super_ops = true,
+            "--no-super" => super_ops = false,
             "-h" | "--help" => {
                 return Err(usage_err("micc pack / micc install / micc hash / micc verify"))
             }

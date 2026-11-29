@@ -21,7 +21,7 @@ param(
     # 构建后直接烧录
     [switch]$Flash,
     [string]$Port = "COM6",
-    # 额外传给 micc 的参数（如 -MiccArgs --super），用于 A/B 对照实验
+    # 额外传给 micc 的参数（如 -MiccArgs --no-super），用于 A/B 对照实验
     [string[]]$MiccArgs = @()
 )
 

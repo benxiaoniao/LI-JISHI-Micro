@@ -4,8 +4,9 @@ use crate::opcodes::*;
 
 /// `.jmb` 魔数；`--check-langcard` 也从这里取，避免语言卡手写漂移。
 pub const MAGIC: [u8; 4] = *b"JMB1";
-/// 当前字节码格式版本（JMB v5：类表带父类下标）。
-pub const VERSION: u8 = 5;
+/// 当前字节码格式版本（JMB v6：新增超指令 `ADD_GLOBAL_IMM` / `ADD_LOCAL_IMM`）。
+/// v6 的表结构与 v5 相同，加载器同时接受 5 与 6（旧包不用重编）。
+pub const VERSION: u8 = 6;
 
 const HEADER_LEN: usize = 12;
 const CONST_ENTRY: usize = 8;
@@ -327,7 +328,7 @@ pub fn write(prog: &Program, with_debug: bool) -> Result<Encoded> {
     let mut out = Vec::with_capacity(total + debug.as_ref().map(|d| d.len() + 6).unwrap_or(0));
     // 头
     out.extend_from_slice(&MAGIC);
-    out.push(VERSION); // version：JMB v5（类表带父类下标）
+    out.push(VERSION); // version：JMB v6（新增两条超指令；表结构与 v5 相同）
     out.push(0); // flags
     out.push(nconsts as u8);
     out.push(nnames as u8);

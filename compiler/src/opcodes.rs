@@ -58,10 +58,12 @@ pub const OP_TASK_WAIT: u8 = 41;
 pub const OP_TASK_KILL: u8 = 42;
 /// LI013 超：静态调父类方法（U8 代码对象下标, U8 实参数）
 pub const OP_CALL_SUPER: u8 = 43;
-/// LI065 超指令原型：`全局 += 常量`（U8 名字下标, U8 常量下标）。
-/// 只在 `micc --super` 下生成，等价于 LOAD_GLOBAL + CONST + BINOP(+, 整数) + STORE_GLOBAL，
-/// 但省掉 3 次分派与 4 次值栈往返。默认关闭，产物仍是 v5 指令集。
+/// LI065 超指令：`全局 += 常量`（U8 名字下标, U8 常量下标）。
+/// 等价于 LOAD_GLOBAL + CONST + BINOP(+, 整数) + STORE_GLOBAL，
+/// 但省掉 3 次分派与 4 次值栈往返。`-=` 由编译期取负常量复用本指令。
 pub const OP_ADD_GLOBAL_IMM: u8 = 44;
+/// LI065 超指令：`局部 += 常量`（U8 局部槽, U8 常量下标）。
+pub const OP_ADD_LOCAL_IMM: u8 = 45;
 
 /// 运算子码
 pub const BIN_ADD: u8 = 0;
@@ -112,7 +114,9 @@ pub fn operand(op: u8) -> Operand {
         | OP_TASK_SPAWN | OP_TASK_YIELD | OP_TASK_SLEEP | OP_TASK_KILL => Operand::None,
         OP_JUMP | OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE | OP_JUMP_IF_FALSE_OR_POP
         | OP_JUMP_IF_TRUE_OR_POP | OP_FOR_ITER | OP_TRY => Operand::U16,
-        OP_CALL_METHOD | OP_CALL_INIT | OP_CALL_SUPER | OP_ADD_GLOBAL_IMM => Operand::U8U8,
+        OP_CALL_METHOD | OP_CALL_INIT | OP_CALL_SUPER | OP_ADD_GLOBAL_IMM | OP_ADD_LOCAL_IMM => {
+            Operand::U8U8
+        }
         _ => Operand::U8,
     }
 }
@@ -164,6 +168,7 @@ pub fn op_name(op: u8) -> &'static str {
         OP_TASK_KILL => "TASK_KILL",
         OP_CALL_SUPER => "CALL_SUPER",
         OP_ADD_GLOBAL_IMM => "ADD_GLOBAL_IMM",
+        OP_ADD_LOCAL_IMM => "ADD_LOCAL_IMM",
         _ => "?",
     }
 }
@@ -203,7 +208,7 @@ pub fn emit_c_header() -> String {
     let mut s = String::new();
     s.push_str("/* 由 micc --emit-header 生成，请勿手改。 */\n");
     s.push_str("#ifndef JM_OPCODES_H\n#define JM_OPCODES_H\n\n");
-    let ops: [(u8, &str); 45] = [
+    let ops: [(u8, &str); 46] = [
         (OP_HALT, "OP_HALT"),
         (OP_CONST, "OP_CONST"),
         (OP_LOAD_LOCAL, "OP_LOAD_LOCAL"),
@@ -249,6 +254,7 @@ pub fn emit_c_header() -> String {
         (OP_TASK_KILL, "OP_TASK_KILL"),
         (OP_CALL_SUPER, "OP_CALL_SUPER"),
         (OP_ADD_GLOBAL_IMM, "OP_ADD_GLOBAL_IMM"),
+        (OP_ADD_LOCAL_IMM, "OP_ADD_LOCAL_IMM"),
     ];
     for (v, n) in ops {
         s.push_str(&format!("#define {n} {v}\n"));

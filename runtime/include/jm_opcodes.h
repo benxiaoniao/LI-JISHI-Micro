@@ -47,6 +47,7 @@
 #define OP_TASK_KILL 42
 #define OP_CALL_SUPER 43
 #define OP_ADD_GLOBAL_IMM 44
+#define OP_ADD_LOCAL_IMM 45
 
 #define BIN_ADD 0
 #define BIN_SUB 1

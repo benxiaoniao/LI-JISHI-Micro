@@ -31,8 +31,8 @@ use std::path::PathBuf;
 use std::process::exit;
 
 fn usage() {
-    eprintln!("用法：micc <输入.jsh> [-o 输出.jmb] [--dump] [--strip-debug] [--no-assert] [--strict-type] [--super]");
-    eprintln!("      micc pack [--目录 <包目录>] [-o 输出] [--离线] [--strip-debug] [--no-assert] [--strict-type] [--super] [--归档]");
+    eprintln!("用法：micc <输入.jsh> [-o 输出.jmb] [--dump] [--strip-debug] [--no-assert] [--strict-type] [--no-super]");
+    eprintln!("      micc pack [--目录 <包目录>] [-o 输出] [--离线] [--strip-debug] [--no-assert] [--strict-type] [--no-super] [--归档]");
     eprintln!("      micc install [--目录 <包目录>] [--索引 <索引文件|URL>] [--离线] [--公钥 <allowed_signers>] [--签名身份 <名字>]");
     eprintln!("      micc add <名字>[@约束] [--路径 <目录>] [--目录 <包目录>] [--索引 <索引|URL>] [--离线]  # 加依赖并写锁");
     eprintln!("      micc remove <名字> [--目录 <包目录>] [--离线]                              # 删依赖并重写锁");
@@ -466,7 +466,7 @@ fn main() {
     let mut strip_debug = false;
     let mut no_assert = false;
     let mut strict_type = false;
-    let mut super_ops = false;
+    let mut super_ops = true;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -482,7 +482,7 @@ fn main() {
             "--strip-debug" => strip_debug = true,
             "--no-assert" => no_assert = true,
             "--strict-type" => strict_type = true,
-            "--super" => super_ops = true,
+            "--no-super" => super_ops = false,
             "-h" | "--help" => {
                 usage();
                 return;
@@ -569,6 +569,6 @@ pub(crate) fn compile_source_opts(
 
 pub(crate) fn compile_source(src: &str) -> Result<(Vec<u8>, String), error::CompileError> {
     let files = vec!["<内置示例>".to_string()];
-    let (enc, text) = compile_source_opts(src, &files, true, false, false, false)?;
+    let (enc, text) = compile_source_opts(src, &files, true, false, false, true)?;
     Ok((enc.bytes, text))
 }

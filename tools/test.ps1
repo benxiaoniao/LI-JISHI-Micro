@@ -39,31 +39,53 @@ try {
             $fail++
         }
     }
-    # ---------- LI065：--super 超指令（与普通产物逐字同输出） ----------
+    # ---------- LI065：超指令默认开启，--no-super 关闭后仍与基准逐字一致 ----------
     foreach ($name in @("循环", "类")) {
         $src = "examples/" + $name + ".jsh"
         $gold = "tests/expected/" + $name + ".txt"
         if ((-not (Test-Path $src)) -or (-not (Test-Path $gold))) { continue }
         $total++
-        $jmb = "build/" + $name + "-super.jmb"
-        & $micc $src --super -o $jmb | Out-Null
+        $jmb = "build/" + $name + "-nosuper.jmb"
+        & $micc $src --no-super -o $jmb | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            Write-Host ("[不通过] --super 编译 " + $name)
+            Write-Host ("[不通过] --no-super 编译 " + $name)
             $fail++
             continue
         }
         $actual = ((& $jmrun $jmb 2>&1 | Out-String).TrimEnd() -replace "`r`n", "`n")
         $want = ((Get-Content $gold -Raw -Encoding UTF8).TrimEnd() -replace "`r`n", "`n")
         if ($actual -eq $want) {
-            Write-Host ("[通过] --super " + $name)
+            Write-Host ("[通过] --no-super " + $name)
         } else {
-            Write-Host ("[不通过] --super " + $name)
+            Write-Host ("[不通过] --no-super " + $name)
             Write-Host "--- 期望 ---"
             Write-Host $want
             Write-Host "--- 实际 ---"
             Write-Host $actual
             $fail++
         }
+    }
+    # ---------- JMB v5 兼容：纯 v5 指令集 + 版本字节 5，v6 加载器照样能跑 ----------
+    $v5src = "build/循环-nosuper.jmb"
+    $v5out = "build/循环-v5.jmb"
+    $total++
+    if (Test-Path $v5src) {
+        $bytes = [System.IO.File]::ReadAllBytes((Join-Path $root $v5src))
+        $bytes[4] = 5
+        [System.IO.File]::WriteAllBytes((Join-Path $root $v5out), $bytes)
+        $actual = ((& $jmrun $v5out 2>&1 | Out-String).TrimEnd() -replace "`r`n", "`n")
+        $want = ((Get-Content "tests/expected/循环.txt" -Raw -Encoding UTF8).TrimEnd() -replace "`r`n", "`n")
+        if ($actual -eq $want) {
+            Write-Host "[通过] JMB v5 旧包仍可加载运行"
+        } else {
+            Write-Host "[不通过] JMB v5 旧包仍可加载运行"
+            Write-Host "--- 实际 ---"
+            Write-Host $actual
+            $fail++
+        }
+    } else {
+        Write-Host "[不通过] JMB v5 旧包仍可加载运行（缺少 build/循环-nosuper.jmb）"
+        $fail++
     }
     # ---------- N6：--emit-blob（固件内嵌字节数组） ----------
     $blobJmb = "build/你好.jmb"
