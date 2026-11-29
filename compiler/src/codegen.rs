@@ -1,4 +1,4 @@
-use crate::ast::*;
+﻿use crate::ast::*;
 use crate::error::{CompileError, Result};
 use crate::native_spec;
 use crate::stdlib_spec;
@@ -428,6 +428,7 @@ fn builtin_ret(name: &str) -> Option<Ty> {
         | "去空白" | "转大写" | "转小写" => Ty::Str,
         "分割" | "切片" | "反转" | "排序" | "键列表" | "字节列表" => Ty::List,
         "整数" | "长度" | "查找" | "字节取" | "错误码" => Ty::Int,
+        "是实例" => Ty::Bool,
         _ => return None,
     })
 }
@@ -629,7 +630,6 @@ fn collect_func_sigs(b: &mut Builder, stmts: &[Stmt]) {
 }
 
 struct LoopCtx {
-    is_foreach: bool,
     continue_target: usize,
     breaks: Vec<usize>,
 }
@@ -670,6 +670,26 @@ fn compile_handler_stmts(fs: &mut FnState, b: &mut Builder, body: &[Stmt]) -> Re
     let r = compile_stmts(fs, b, body);
     fs.in_handler = saved;
     r
+}
+
+/// 自定义迭代协议取一个元素：`r = 迭代器.下一个()`，把 `r[0]`（是否继续）留在栈上，
+/// `r` 存进 `t_r` 供调用方在需要时再取 `r[1]`。
+fn emit_custom_next(
+    fs: &mut FnState,
+    b: &mut Builder,
+    t_it: u8,
+    t_r: u8,
+    next_name: u8,
+    line: u32,
+) -> Result<()> {
+    fs.emit_u8(OP_LOAD_LOCAL, t_it);
+    fs.emit_u8u8(OP_CALL_METHOD, next_name, 0);
+    fs.emit_u8(OP_STORE_LOCAL, t_r);
+    fs.emit_u8(OP_LOAD_LOCAL, t_r);
+    let zero = b.const_int(0, line, 1)?;
+    fs.emit_u8(OP_CONST, zero);
+    fs.emit(OP_GET_ITEM);
+    Ok(())
 }
 
 struct FnState {
@@ -2330,7 +2350,6 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             compile_expr(fs, b, cond)?;
             let jf = fs.jump(OP_JUMP_IF_FALSE);
             fs.loops.push(LoopCtx {
-                is_foreach: false,
                 continue_target: start,
                 breaks: Vec::new(),
             });
@@ -2355,7 +2374,6 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             fs.emit_u8(OP_CMP, CMP_GT);
             let jf = fs.jump(OP_JUMP_IF_FALSE);
             fs.loops.push(LoopCtx {
-                is_foreach: false,
                 continue_target: start,
                 breaks: Vec::new(),
             });
@@ -2376,13 +2394,97 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             fs.free_temp(t);
         }
         StmtKind::ForEach(name, iterable, body) => {
-            compile_expr(fs, b, iterable)?;
-            fs.emit(OP_GET_ITER);
+            // 遍历：内建容器走 GET_ITER/FOR_ITER 快速路径；
+            // 类实例走自定义迭代协议（`迭代()` 一次，之后每轮 `下一个()`）；
+            // 静态看不出来的值在运行期用 `是实例()` 分流。
+            let ty = obvious_ty(b, fs, iterable);
+            let known_inst = matches!(ty, Some(Ty::Class(_)));
+            let known_iter = matches!(
+                ty,
+                Some(Ty::List | Ty::Dict | Ty::Str | Ty::Set | Ty::Range | Ty::Bytes)
+            );
+            let dual = !known_inst && !known_iter && ty.is_none();
+            let it_name = b.intern_name("迭代", s.line, 1)?;
+            let next_name = b.intern_name("下一个", s.line, 1)?;
+            let t_it = fs.alloc_temp(s.line, 1)?;
+            let t_r = fs.alloc_temp(s.line, 1)?;
+            let t_obj = if dual {
+                Some(fs.alloc_temp(s.line, 1)?)
+            } else {
+                None
+            };
+            let flag = if dual {
+                Some(fs.alloc_temp(s.line, 1)?)
+            } else {
+                None
+            };
+            // 准备迭代器：把 `迭代器` 放进 t_it。
+            if known_inst {
+                compile_expr(fs, b, iterable)?;
+                fs.emit_u8u8(OP_CALL_METHOD, it_name, 0);
+                fs.emit_u8(OP_STORE_LOCAL, t_it);
+            } else if dual {
+                let t_obj = t_obj.unwrap();
+                let flag = flag.unwrap();
+                compile_expr(fs, b, iterable)?;
+                fs.emit_u8(OP_STORE_LOCAL, t_obj);
+                load_name(fs, b, "是实例", s.line, 1)?;
+                fs.emit_u8(OP_LOAD_LOCAL, t_obj);
+                fs.emit_u8(OP_CALL, 1);
+                fs.emit_u8(OP_STORE_LOCAL, flag);
+                fs.emit_u8(OP_LOAD_LOCAL, flag);
+                let j_fast = fs.jump(OP_JUMP_IF_FALSE);
+                fs.emit_u8(OP_LOAD_LOCAL, t_obj);
+                fs.emit_u8u8(OP_CALL_METHOD, it_name, 0);
+                fs.emit_u8(OP_STORE_LOCAL, t_it);
+                let j_join = fs.jump(OP_JUMP);
+                let fast = fs.here();
+                fs.patch(j_fast, fast);
+                fs.emit_u8(OP_LOAD_LOCAL, t_obj);
+                fs.emit(OP_GET_ITER);
+                fs.emit_u8(OP_STORE_LOCAL, t_it);
+                let join = fs.here();
+                fs.patch(j_join, join);
+            } else {
+                compile_expr(fs, b, iterable)?;
+                fs.emit(OP_GET_ITER);
+                fs.emit_u8(OP_STORE_LOCAL, t_it);
+            }
+
             let start = fs.here();
-            let jf = fs.jump(OP_FOR_ITER);
+            // 每轮先按情况取一个元素压栈；取不到就跳到 end。
+            let mut j_done: Vec<usize> = Vec::new();
+            if known_inst || dual {
+                if let Some(flag) = flag {
+                    fs.emit_u8(OP_LOAD_LOCAL, flag);
+                    let j_fast = fs.jump(OP_JUMP_IF_FALSE);
+                    emit_custom_next(fs, b, t_it, t_r, next_name, s.line)?;
+                    j_done.push(fs.jump(OP_JUMP_IF_FALSE));
+                    fs.emit_u8(OP_LOAD_LOCAL, t_r);
+                    let one = b.const_int(1, s.line, 1)?;
+                    fs.emit_u8(OP_CONST, one);
+                    fs.emit(OP_GET_ITEM);
+                    let j_store = fs.jump(OP_JUMP);
+                    let fnext = fs.here();
+                    fs.patch(j_fast, fnext);
+                    fs.emit_u8(OP_LOAD_LOCAL, t_it);
+                    j_done.push(fs.jump(OP_FOR_ITER));
+                    let store_here = fs.here();
+                    fs.patch(j_store, store_here);
+                } else {
+                    emit_custom_next(fs, b, t_it, t_r, next_name, s.line)?;
+                    j_done.push(fs.jump(OP_JUMP_IF_FALSE));
+                    fs.emit_u8(OP_LOAD_LOCAL, t_r);
+                    let one = b.const_int(1, s.line, 1)?;
+                    fs.emit_u8(OP_CONST, one);
+                    fs.emit(OP_GET_ITEM);
+                }
+            } else {
+                fs.emit_u8(OP_LOAD_LOCAL, t_it);
+                j_done.push(fs.jump(OP_FOR_ITER));
+            }
             store_name(fs, b, name, s.line, 1)?;
             fs.loops.push(LoopCtx {
-                is_foreach: true,
                 continue_target: start,
                 breaks: Vec::new(),
             });
@@ -2391,9 +2493,29 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             let j = fs.jump(OP_JUMP);
             fs.patch(j, start);
             let end = fs.here();
-            fs.patch(jf, end);
+            for p in j_done {
+                fs.patch(p, end);
+            }
             for p in ctx.breaks {
                 fs.patch(p, end);
+            }
+            // 出口统一释放：迭代器与上一轮结果（STORE_LOCAL 会释放旧值）。
+            let nil = b.const_nil(s.line, 1)?;
+            fs.emit_u8(OP_CONST, nil);
+            fs.emit_u8(OP_STORE_LOCAL, t_r);
+            fs.emit_u8(OP_CONST, nil);
+            fs.emit_u8(OP_STORE_LOCAL, t_it);
+            fs.free_temp(t_r);
+            fs.free_temp(t_it);
+            if let Some(flag) = flag {
+                fs.emit_u8(OP_CONST, nil);
+                fs.emit_u8(OP_STORE_LOCAL, flag);
+                fs.free_temp(flag);
+            }
+            if let Some(t_obj) = t_obj {
+                fs.emit_u8(OP_CONST, nil);
+                fs.emit_u8(OP_STORE_LOCAL, t_obj);
+                fs.free_temp(t_obj);
             }
         }
         StmtKind::ForRange(name, start, end, body) => {
@@ -2476,7 +2598,6 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             fs.patch(b1, body_start);
             fs.patch(b2, body_start);
             fs.loops.push(LoopCtx {
-                is_foreach: false,
                 continue_target: update,
                 breaks: Vec::new(),
             });
@@ -2496,10 +2617,9 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             fs.free_temp(t_start);
         }
         StmtKind::Break => {
-            let Some(ctx) = fs.loops.last() else {
+            if fs.loops.is_empty() {
                 return Err(CompileError::new("E109", s.line, 1, "「中断」只能写在循环里"));
-            };
-            let is_foreach = ctx.is_foreach;
+            }
             // 只退出位于本循环体内的 `尝试` 块；包住整个循环的不能弹。
             let loop_depth = fs.loops.len();
             let exits: Vec<usize> = fs
@@ -2510,9 +2630,6 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
                 .map(|(i, _)| i)
                 .collect();
             emit_try_exits(fs, b, &exits)?;
-            if is_foreach {
-                fs.emit(OP_POP); // 丢掉迭代器
-            }
             let p = fs.jump(OP_JUMP);
             fs.loops.last_mut().unwrap().breaks.push(p);
         }

@@ -118,6 +118,9 @@ try {
         @{ file = "确保里返回初始化.jsh"; code = "E120"; stage = "编译" },
         @{ file = "确保中断在外.jsh"; code = "E109"; stage = "编译" },
         @{ file = "问号在非捕获.jsh"; code = "E109"; stage = "编译" },
+        @{ file = "遍历缺迭代.jsh"; code = "E037"; stage = "运行" },
+        @{ file = "迭代返回非迭代器.jsh"; code = "E036"; stage = "运行" },
+        @{ file = "下一个返回非列表.jsh"; code = "E013"; stage = "运行" },
         @{ file = "用.jsh"; code = "E103"; stage = "编译" }
     )
     $fail = 0
