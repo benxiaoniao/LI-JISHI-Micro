@@ -1364,15 +1364,83 @@ static int n_sys_deep_sleep(JmStateRef st, const JmValue *args, uint8_t nargs, J
     if (jm_value_to_int(args[0], &sec) != 0) {
         return jm_native_fail(st, JM_NE_TYPE, "深睡秒的参数必须是整数");
     }
-    if (sec < 1 || sec > 3600) {
-        return jm_native_fail(st, JM_NE_PARAM, "深睡范围 1–3600 秒");
+    if (sec < 0 || sec > 3600) {
+        return jm_native_fail(st, JM_NE_PARAM, "深睡范围 0–3600 秒（0 = 不定时，等已配置的唤醒源）");
     }
-    if (esp_sleep_enable_timer_wakeup((uint64_t)sec * 1000000u) != ESP_OK) {
+    if (sec > 0 && esp_sleep_enable_timer_wakeup((uint64_t)sec * 1000000u) != ESP_OK) {
         *out = jm_value_int(4);
         return JM_NATIVE_OK;
     }
     esp_deep_sleep_start();
     *out = jm_value_int(4);
+    return JM_NATIVE_OK;
+}
+
+/* ---- 深睡唤醒源（LI060）：C3 的深睡 GPIO 唤醒只支持 GPIO0–5 ---- */
+
+#define WAKE_PIN_MAX 5
+
+static uint64_t s_wake_pin_mask;
+
+static int n_sys_wake_pin(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t pin = 0;
+    int32_t level = 0;
+    if (nargs != 2) {
+        return jm_native_fail(st, JM_NE_PARAM, "深睡唤醒脚需要两个参数：引脚, 电平");
+    }
+    if (jm_value_to_int(args[0], &pin) != 0 || jm_value_to_int(args[1], &level) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "深睡唤醒脚：参数必须是整数");
+    }
+    if (pin < 0 || pin > WAKE_PIN_MAX) {
+        return jm_native_fail(st, JM_NE_PARAM, "深睡唤醒引脚只能是 0–5（C3 只有 GPIO0–GPIO5 支持深睡唤醒）");
+    }
+    if (level != 0 && level != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "深睡唤醒电平只能是 0（低）或 1（高）");
+    }
+    s_wake_pin_mask |= (1ULL << pin);
+    esp_err_t err = esp_deep_sleep_enable_gpio_wakeup(
+        s_wake_pin_mask,
+        level ? ESP_GPIO_WAKEUP_GPIO_HIGH : ESP_GPIO_WAKEUP_GPIO_LOW);
+    if (err != ESP_OK) {
+        s_wake_pin_mask &= ~(1ULL << pin);
+        *out = jm_value_int(4);
+        return JM_NATIVE_OK;
+    }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_sys_wake_timer(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t sec = 0;
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "深睡唤醒定时需要一个参数：秒");
+    }
+    if (jm_value_to_int(args[0], &sec) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "深睡唤醒定时的参数必须是整数");
+    }
+    if (sec < 1 || sec > 3600) {
+        return jm_native_fail(st, JM_NE_PARAM, "深睡唤醒定时范围 1–3600 秒");
+    }
+    if (esp_sleep_enable_timer_wakeup((uint64_t)sec * 1000000u) != ESP_OK) {
+        *out = jm_value_int(4);
+        return JM_NATIVE_OK;
+    }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_sys_wake_reason(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    int32_t code = 2;
+    if (cause == ESP_SLEEP_WAKEUP_TIMER) {
+        code = 0;
+    } else if (cause == ESP_SLEEP_WAKEUP_GPIO) {
+        code = 1;
+    }
+    *out = jm_value_int(code);
     return JM_NATIVE_OK;
 }
 

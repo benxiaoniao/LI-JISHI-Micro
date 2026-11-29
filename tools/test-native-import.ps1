@@ -102,6 +102,15 @@ else {
     Write-Host "  [PASS] 编译通过（导入 时间）"
 }
 
+& $micc (Join-Path $root "examples/board/唤醒.jsh") -o (Join-Path $root "build/native-wake-ok.jmb") | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  [FAIL] 唤醒示例被拒绝"
+    $script:fail++
+}
+else {
+    Write-Host "  [PASS] 编译通过（导入 系统 + 唤醒源）"
+}
+
 function Expect-CompileError {
     param([string]$File, [string]$Code, [string]$Title)
     Write-Host ("== " + $Title)
@@ -168,9 +177,13 @@ Expect-CompileError "tests/errors/时间名拼错.jsh" "E115" "时间：名字�
 Expect-CompileError "tests/errors/时间参数个数.jsh" "E115" "时间：参数个数不符应报 E115"
 Expect-CompileError "tests/errors/时间未导入.jsh" "E113" "时间：未导入就调用应报 E113"
 
+Expect-CompileError "tests/errors/系统名拼错.jsh" "E115" "系统：名字拼错应报 E115"
+Expect-CompileError "tests/errors/系统参数个数.jsh" "E115" "系统：参数个数不符应报 E115"
+Expect-CompileError "tests/errors/系统未导入.jsh" "E113" "系统：未导入就调用应报 E113"
+
 if ($script:fail -ne 0) {
     Write-Host ("原生导入回归失败：" + $script:fail + " 项")
     exit 1
 }
-Write-Host "原生导入回归：45/45 通过（引脚 / ADC / 定时器 / 队列 / 信号量 / 外部中断 / PWM / 总线 / SPI / 文件 / 时间 各 3 个错误用例，任务 2 个错误用例；10 个正确示例）"
+Write-Host "原生导入回归：49/49 通过（引脚 / ADC / 定时器 / 队列 / 信号量 / 外部中断 / PWM / 总线 / SPI / 文件 / 时间 / 系统 各 3 个错误用例，任务 2 个错误用例；11 个正确示例）"
 exit 0

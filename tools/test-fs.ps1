@@ -29,7 +29,7 @@ try {
     # 1. 主用例：与基准逐字一致，重复跑也有同样输出
     & $micc "examples/board/文件.jsh" -o "build/文件.jmb" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "编译失败：examples/board/文件.jsh" }
-    $gold = ((Get-Content "tests/expected/文件.txt" -Raw).TrimEnd()) -replace "`r`n", "`n"
+    $gold = ((Get-Content "tests/expected/文件.txt" -Raw -Encoding UTF8).TrimEnd()) -replace "`r`n", "`n"
     $first = ((& $jmrun "build/文件.jmb" 2>&1 | Out-String).TrimEnd()) -replace "`r`n", "`n"
     Check "文件：写/追加/读/列表/删除（首跑）" $first $gold
     $second = ((& $jmrun "build/文件.jmb" 2>&1 | Out-String).TrimEnd()) -replace "`r`n", "`n"

@@ -117,7 +117,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 - Wi-Fi 只支持 **2.4 GHz**：5G SSID 连不上，联调请用 2.4G 热点。
 - 时基用 `esp_timer`，延时/让出直接交 FreeRTOS；不移植 JMK 的 Cortex-M 切换汇编。
 - 原生模块：`网络`（扫描/连接/状态/地址/HTTP GET/断开）、`蓝牙`（BLE 广播 + GATT 读写与通知）、
-  `系统`（延时毫秒、毫秒计数、微秒计数）、`文件`（读写/追加/存在/列表/删除，LittleFS）、
+  `系统`（延时毫秒、毫秒计数、微秒计数、休眠/深睡与唤醒源）、`文件`（读写/追加/存在/列表/删除，LittleFS）、
   `时间`（SNTP 对时、格式化、时区偏移）。
   规格在 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)，头文件与语言卡同源生成。
 - 基础外设（LI047）：`导入 引脚 / ADC / 定时器 / 总线` 与 F103 同名同参数，引脚号直接用 GPIO 号 0–21
@@ -143,6 +143,11 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   并继续执行到结束；`深睡秒(5)` 连跑 30 轮，每轮都是完整启动横幅且脚本从头开始，端口消失到重新枚举
   5.37 s / 5.36 s。日志见 [docs/verification/2026-11-28-li052-sleep.txt](docs/verification/2026-11-28-li052-sleep.txt)。
   注意：深睡紧贴的最后一行打印会随 USB 掉电压掉，取证要看时间线。
+- 低功耗事件模型（LI060）：在 `休眠毫秒`/`深睡秒` 之上补唤醒源——`深睡唤醒脚(引脚, 电平)`（C3 只有
+  GPIO0–5）、`深睡唤醒定时(秒)`、`唤醒原因()`（0 定时 / 1 引脚 / 2 其他）。`深睡秒(0)` 表示不定时、
+  只等已登记的唤醒源。示例 `examples\board\唤醒.jsh`；上板实测定时 8 秒一轮 `唤醒原因: 0`，
+  把 GPIO3 接 3V3 后每轮 4.4 秒、`唤醒原因: 1`，拔线自动回到 8 秒节奏。
+  日志见 [docs/verification/2026-11-29-li060-wake.txt](docs/verification/2026-11-29-li060-wake.txt)。
 - 持久化存储（LI058）：`导入 文件` 提供 `文件读/文件写/文件追加/文件存在/文件列表/文件删除`，
   存储区是分区表里的 `storage`（64 KB，LittleFS；`joltwallet/littlefs` 组件）。路径写相对路径
   （不带前导 `/`、不能含 `..`、≤60 字节），写入会自动建父目录；内容 ≤1024 字节、单次最多读 2048 字节。

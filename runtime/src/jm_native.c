@@ -6,9 +6,10 @@
  * 公开契约在 jm_native.h 与 docs/原生函数表.md；这里只做登记、绑定、分派与值读写。
  */
 
-/* 表数上限只是登记时的防呆：F103 用 7 张，ESP32-C3 用 9 张（网络/蓝牙/系统/消息/升级 + 四张基础外设）。 */
+/* 表数上限只是登记时的防呆：F103 用 7 张，ESP32-C3 用 11 张（网络/蓝牙/系统/消息/升级/文件/时间 + 四张基础外设）。
+ * LI060 加 3 个唤醒源函数后条目到 67，超过原来的 64，登记会被整表拒绝（banner 打「[原生] 登记失败」），故提到 96。 */
 #define JM_NATIVE_MAX_TABLES 12
-#define JM_NATIVE_MAX_ENTRIES 64
+#define JM_NATIVE_MAX_ENTRIES 96
 
 static const JmNativeEntry *g_entries[JM_NATIVE_MAX_ENTRIES];
 static uint8_t g_ntables;
