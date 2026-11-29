@@ -226,6 +226,8 @@ compiler\target\release\micc.exe examples\类.jsh --strip-debug -o build\类-发
 `micc install` 生成 `.砾/锁.toml` 与 `.砾/包` 缓存，`--离线` 只读锁与缓存；
 `micc add` / `micc remove` / `micc update` 直接改 `[依赖]` 并按约束重选版本、重写锁（失败时清单与锁回滚）。
 `micc doc` 从接口数据 + 语言卡生成 Markdown/HTML API 文档；`micc publish` 会同时生成 HTML 文档、写进索引，包站显示「API 文档」链接。
+`micc site` 一份索引生成静态包站（索引页 + `pkg/<包名>/index.html` 包页 + 内联静态搜索 + `.nojekyll`），
+样式与脚本全部内联、无外链依赖，产物可直接推 GitHub Pages；只链接归档与文档，不复制包内容。
 顶层声明默认公开：可 `新建 包名.类名(...)`、在类型标注里写 `参数: 包名.类名`、读取 `包名.枚举名.成员`；
 在声明前加 `私有` 就只在包内可见。`[导出] 名字/类型` 是可选的跨包白名单。
 `micc interface` 会生成公开类/字段/方法与枚举轮廓，并跳过私有声明。
@@ -455,7 +457,8 @@ docs/                      路径图、字节码规格、原生函数表、调�
 | [tools/test-debug.ps1](tools/test-debug.ps1) | 调试表回归（双向查询/跨函数/跨包/剥离/损坏/旧文件，54/54） |
 | [tools/test-arduino.ps1](tools/test-arduino.ps1) | Arduino 库验收（生成库 + Arduino 兼容桩编译/运行，14/14） |
 | [tools/pack-arduino.ps1](tools/pack-arduino.ps1) | 生成 STM32duino 库目录与 zip（`-Example 名字` 换内嵌程序，`-NoZip` 只出目录） |
-| [tools/index-site.ps1](tools/index-site.ps1) | 从 `砾索引.toml` 生成静态包站 `index.html` + `index.json`（`-Index` / `-Out` / `-Pubkey`） |
+| [tools/index-site.ps1](tools/index-site.ps1) | 静态包站的薄封装，转发到 `micc site`（`-Index` / `-Out` / `-Pubkey`） |
+| [tools/test-site.ps1](tools/test-site.ps1) | 包站回归（现场 publish 三条目 → 索引页/包页/文档链接/静态搜索/无外链/不复制包内容，11/11） |
 | [tools/size-report.ps1](tools/size-report.ps1) | 固件 Flash/RAM 体积报告与基线对比（`-Board f103\|esp32c3`，`-Label` 命名，`-WriteBaseline` 更新本板基线） |
 | [tools/toolchains.ps1](tools/toolchains.ps1) | 工具链定位与版本自检 |
 | [tools/fetch-toolchain.ps1](tools/fetch-toolchain.ps1) | 按锁文件下载并校验 ARM 工具链 |

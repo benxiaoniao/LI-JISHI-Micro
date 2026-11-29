@@ -1,0 +1,70 @@
+# LI061 验证：`micc site` 静态包站 — 2026-11-29
+
+主机侧功能（不涉及板卡）。夹具：现场 `micc publish` 三个条目（甲 1.0.0 / 甲 1.1.0 / 乙 2.1.0）到一个目录式仓库，
+再用同一份 `砾索引.toml` 生成站点。
+
+## 1. 生成
+
+```
+$ micc site --索引 build/li061/站点夹具/仓库/砾索引.toml --出 build/li061/站点夹具/站
+包站已生成：…\站点夹具\站\index.html
+  索引：build/li061/站点夹具/仓库/砾索引.toml
+  条目：3 条（2 个包）；验签：未验签（只做哈希校验）
+  JSON：…\站点夹具\站\index.json
+```
+
+产物：
+
+```
+index.html            4363 B
+index.json             611 B
+.nojekyll                0 B
+pkg/甲/index.html     3.3 KB
+pkg/乙/index.html     3.1 KB
+```
+
+`index.json`（`链接` / `文档` 都按站点目录算相对路径）：
+
+```json
+{"索引":"…/仓库/砾索引.toml","生成时间":"2026-11-29T08:12:29Z","已验签":false,"条数":3,
+ "包":[{"名字":"乙","版本":"2.1.0","来源":"乙/乙-2.1.0.zip","校验":"fnv1a64:d0eeeae5372f03ef",
+        "链接":"../仓库/乙/乙-2.1.0.zip","文档":"../仓库/乙/乙-2.1.0.html","包页":"pkg/乙/index.html"}, …]}
+```
+
+## 2. 链接基准（包页比索引页多一层）
+
+| 页面 | 归档链接 | 解析结果 |
+|---|---|---|
+| `站/index.html` | `../仓库/甲/甲-1.0.0.zip` | 存在 |
+| `站/pkg/甲/index.html` | `../../../仓库/甲/甲-1.0.0.zip` | 存在 |
+| `站/pkg/甲/index.html` | `../../index.html` | 存在（返回索引） |
+
+第一版把包页链接按站点根算，包页会指到 `站/pkg/仓库/...`；已改成**按页面自身目录**计算，上表是修正后的实测。
+
+## 3. 回归
+
+```
+$ tools/test-site.ps1
+夹具：索引里 3 条                                  [PASS]
+退出码 0 且打印条目数                              [PASS]
+产物：index.html / index.json / .nojekyll          [PASS]
+产物：每包一页 pkg/甲/index.html 与 pkg/乙/…       [PASS]
+index.json：条数 3、未验签、字段齐全               [PASS]
+index.json：链接从站点目录指向真实归档             [PASS]
+index.html：列出两个包并声明索引来源               [PASS]
+index.html：静态搜索（data-search + 内联过滤脚本） [PASS]
+包页：列出两个版本并给出安装命令                   [PASS]
+包页：归档与文档链接都能落到真实文件               [PASS]
+无外链依赖（HTML 里没有 http/https 引用）          [PASS]
+不复制包内容（站点里只有 .html / .json / .nojekyll）[PASS]
+包站回归：11/11 通过
+```
+
+`tools/test-packages.ps1` 的 index-site 六项（生成、JSON 同源、链接落地、HTML 列包、`-Pubkey` 标记已验签、撤销后拒绝生成）继续通过，
+包用例 **126/126**。
+
+## 4. 边界
+
+- 站点只读索引与文档，**不复制包内容**：唯一非 `.html/.json` 的文件是 `.nojekyll`。
+- 验签与撤销完全沿用 N8（`ssh-keygen -Y verify` + `allowed_signers` 里的 `@revoked`），失败即 E145，不产出任何站点文件。
+- 仍是静态生成器：不跑服务器、不管账号与上传；GitHub Pages 直接推 `站/` 目录即可。

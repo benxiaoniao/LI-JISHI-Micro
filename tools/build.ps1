@@ -101,6 +101,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "文件表回归失败" }
         & (Join-Path $PSScriptRoot "test-time.ps1")
         if ($LASTEXITCODE -ne 0) { throw "时间表回归失败" }
+        & (Join-Path $PSScriptRoot "test-site.ps1")
+        if ($LASTEXITCODE -ne 0) { throw "包站回归失败" }
         if (-not $SkipPackages) {
             & (Join-Path $PSScriptRoot "test-packages.ps1")
             if ($LASTEXITCODE -ne 0) { throw "包用例失败" }

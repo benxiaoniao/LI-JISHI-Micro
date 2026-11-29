@@ -196,6 +196,38 @@ jobs:
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
           ./tools/test-packages.ps1
 
+  site:
+    name: 静态包站（micc site）
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 构建 micc
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          cargo build --release --manifest-path compiler/Cargo.toml
+
+      - name: 站点回归（索引 → 包页 → 文档 → 搜索，无外链，不复制包内容）
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          ./tools/test-site.ps1
+
+      - name: 上传站点产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-site
+          path: build/site-test/站
+          if-no-files-found: warn
+
   cross-platform:
     name: 跨平台回归（${{ matrix.os }}）
     runs-on: ${{ matrix.os }}
