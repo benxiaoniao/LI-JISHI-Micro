@@ -634,8 +634,31 @@ struct LoopCtx {
 
 /// 正在编译的 `尝试` 块：记录进入时的循环层数，
 /// 用于在 `返回` / `中断` / `继续` 离开时补发 `TRY_END`。
+/// `finally` 是 `确保` 块（编译期克隆），离开时内联执行。
+#[derive(Clone)]
 struct TryCtx {
     loop_depth: usize,
+    finally: Option<Vec<Stmt>>,
+    /// 运行期处理器是否还需要弹：`捕获` 体内已由 THROW 弹出，只剩确保要跑。
+    armed: bool,
+}
+
+/// 离开 `尝试` 块：从内向外补发 `TRY_END`，带 `确保` 的层把确保体内联执行。
+/// `exits` 是 `try_stack` 里被离开的下标（升序）。
+/// 注意：每个离开点都会复制一份确保体；确保写在多个出口上会增大字节码。
+fn emit_try_exits(fs: &mut FnState, b: &mut Builder, exits: &[usize]) -> Result<()> {
+    for &i in exits.iter().rev() {
+        if fs.try_stack[i].armed {
+            fs.emit(OP_TRY_END);
+        }
+        if let Some(fin) = fs.try_stack[i].finally.clone() {
+            let saved = fs.try_stack.clone();
+            fs.try_stack.truncate(i);
+            compile_stmts(fs, b, &fin)?;
+            fs.try_stack = saved;
+        }
+    }
+    Ok(())
 }
 
 struct FnState {
@@ -1036,12 +1059,14 @@ fn collect_decls(stmts: &[Stmt], out: &mut Vec<String>) {
                 body,
                 catch_name,
                 catch_body,
+                finally_body,
             } => {
                 if let Some(n) = catch_name {
                     out.push(n.clone());
                 }
                 collect_decls(body, out);
                 collect_decls(catch_body, out);
+                collect_decls(finally_body, out);
             }
             _ => {}
         }
@@ -1213,6 +1238,7 @@ fn collect_free_stmts(stmts: &[Stmt], bound: &HashSet<String>, out: &mut Vec<Str
                 body,
                 catch_name,
                 catch_body,
+                finally_body,
             } => {
                 collect_free_stmts(body, bound, out);
                 let mut cbound = bound.clone();
@@ -1220,6 +1246,7 @@ fn collect_free_stmts(stmts: &[Stmt], bound: &HashSet<String>, out: &mut Vec<Str
                     cbound.insert(n.clone());
                 }
                 collect_free_stmts(catch_body, &cbound, out);
+                collect_free_stmts(finally_body, &cbound, out);
             }
             StmtKind::If {
                 branches,
@@ -2457,14 +2484,14 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             let is_foreach = ctx.is_foreach;
             // 只退出位于本循环体内的 `尝试` 块；包住整个循环的不能弹。
             let loop_depth = fs.loops.len();
-            let exits = fs
+            let exits: Vec<usize> = fs
                 .try_stack
                 .iter()
-                .filter(|c| c.loop_depth >= loop_depth)
-                .count();
-            for _ in 0..exits {
-                fs.emit(OP_TRY_END);
-            }
+                .enumerate()
+                .filter(|(_, c)| c.loop_depth >= loop_depth)
+                .map(|(i, _)| i)
+                .collect();
+            emit_try_exits(fs, b, &exits)?;
             if is_foreach {
                 fs.emit(OP_POP); // 丢掉迭代器
             }
@@ -2477,14 +2504,14 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             };
             let target = ctx.continue_target;
             let loop_depth = fs.loops.len();
-            let exits = fs
+            let exits: Vec<usize> = fs
                 .try_stack
                 .iter()
-                .filter(|c| c.loop_depth >= loop_depth)
-                .count();
-            for _ in 0..exits {
-                fs.emit(OP_TRY_END);
-            }
+                .enumerate()
+                .filter(|(_, c)| c.loop_depth >= loop_depth)
+                .map(|(i, _)| i)
+                .collect();
+            emit_try_exits(fs, b, &exits)?;
             let j = fs.jump(OP_JUMP);
             fs.patch(j, target);
         }
@@ -2516,25 +2543,123 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             body,
             catch_name,
             catch_body,
+            finally_body,
         } => {
+            let has_finally = !finally_body.is_empty();
+            let has_catch = catch_name.is_some() || !catch_body.is_empty();
+            // 只有一个 `确保`，或「捕获 + 确保」：都要用临时标志区分结束时是否发生异常
+            // （异常时先执行确保、再原样重抛，尽量保留错误码）。
+            // 标志必须在 TRY 之前初始化，且先占住槽位，避免被主体里的临时值复用。
+            let only_finally = !has_catch && has_finally;
+            let mut done_flag: Option<u8> = None;
+            if only_finally || (has_catch && has_finally) {
+                let f = fs.alloc_temp(s.line, 1)?;
+                let zero = b.const_int(0, s.line, 1)?;
+                fs.emit_u8(OP_CONST, zero);
+                fs.emit_u8(OP_STORE_LOCAL, f);
+                done_flag = Some(f);
+            }
             let tryjmp = fs.jump(OP_TRY);
             fs.try_stack.push(TryCtx {
                 loop_depth: fs.loops.len(),
+                finally: if has_finally {
+                    Some(finally_body.clone())
+                } else {
+                    None
+                },
+                armed: true,
             });
             compile_stmts(fs, b, body)?;
             fs.try_stack.pop();
             fs.emit(OP_TRY_END);
-            // 正常路径跳过捕获块
+
+            // 正常路径跳过捕获（或跳到共用的确保段）
             let skip = fs.jump(OP_JUMP);
             let handler = fs.here();
             fs.patch(tryjmp, handler);
-            match catch_name {
-                Some(n) => store_name(fs, b, n, s.line, 1)?,
-                None => fs.emit(OP_POP),
+
+            if only_finally {
+                // 栈顶是抛出值：存起来，置位标志，落到确保段
+                let t = fs.alloc_temp(s.line, 1)?;
+                fs.emit_u8(OP_STORE_LOCAL, t);
+                let one = b.const_int(1, s.line, 1)?;
+                fs.emit_u8(OP_CONST, one);
+                fs.emit_u8(OP_STORE_LOCAL, done_flag.unwrap());
+                // 确保段在下面统一编译；重抛逻辑放在它之后
+                let fin = fs.here();
+                fs.patch(skip, fin);
+                compile_stmts(fs, b, finally_body)?;
+                fs.emit_u8(OP_LOAD_LOCAL, done_flag.unwrap());
+                let after = fs.jump(OP_JUMP_IF_FALSE);
+                // 到这里说明有异常：原样重抛（保留错误码）
+                load_name(fs, b, "错误码", s.line, 1)?;
+                fs.emit_u8(OP_CALL, 0);
+                let code_slot = fs.alloc_temp(s.line, 1)?;
+                fs.emit_u8(OP_STORE_LOCAL, code_slot);
+                load_name(fs, b, "错误码", s.line, 1)?;
+                fs.emit_u8(OP_LOAD_LOCAL, code_slot);
+                fs.emit_u8(OP_CALL, 1);
+                fs.emit(OP_POP);
+                fs.emit_u8(OP_LOAD_LOCAL, t);
+                fs.emit(OP_THROW);
+                let end = fs.here();
+                fs.patch(after, end);
+                fs.free_temp(code_slot);
+                fs.free_temp(t);
+                fs.free_temp(done_flag.unwrap());
+            } else {
+                match catch_name {
+                    Some(n) => store_name(fs, b, n, s.line, 1)?,
+                    None => fs.emit(OP_POP),
+                }
+                if has_finally {
+                    // 捕获体自己也可能 `抛出`：再包一层 TRY，用同一个标志区分「抛了」，
+                    // 保证无论怎么离开都会执行确保；`返回` 由 TryCtx 内联处理。
+                    let flag = done_flag.unwrap();
+                    let tj = fs.jump(OP_TRY);
+                    fs.try_stack.push(TryCtx {
+                        loop_depth: fs.loops.len(),
+                        finally: Some(finally_body.clone()),
+                        armed: true,
+                    });
+                    compile_stmts(fs, b, catch_body)?;
+                    fs.try_stack.pop();
+                    fs.emit(OP_TRY_END);
+                    let skip2 = fs.jump(OP_JUMP);
+                    let h2 = fs.here();
+                    fs.patch(tj, h2);
+                    let t = fs.alloc_temp(s.line, 1)?;
+                    fs.emit_u8(OP_STORE_LOCAL, t);
+                    let one = b.const_int(1, s.line, 1)?;
+                    fs.emit_u8(OP_CONST, one);
+                    fs.emit_u8(OP_STORE_LOCAL, flag);
+                    let fin = fs.here();
+                    fs.patch(skip, fin);
+                    fs.patch(skip2, fin);
+                    compile_stmts(fs, b, finally_body)?;
+                    fs.emit_u8(OP_LOAD_LOCAL, flag);
+                    let after = fs.jump(OP_JUMP_IF_FALSE);
+                    load_name(fs, b, "错误码", s.line, 1)?;
+                    fs.emit_u8(OP_CALL, 0);
+                    let code_slot = fs.alloc_temp(s.line, 1)?;
+                    fs.emit_u8(OP_STORE_LOCAL, code_slot);
+                    load_name(fs, b, "错误码", s.line, 1)?;
+                    fs.emit_u8(OP_LOAD_LOCAL, code_slot);
+                    fs.emit_u8(OP_CALL, 1);
+                    fs.emit(OP_POP);
+                    fs.emit_u8(OP_LOAD_LOCAL, t);
+                    fs.emit(OP_THROW);
+                    let end = fs.here();
+                    fs.patch(after, end);
+                    fs.free_temp(code_slot);
+                    fs.free_temp(t);
+                    fs.free_temp(flag);
+                } else {
+                    compile_stmts(fs, b, catch_body)?;
+                    let fin = fs.here();
+                    fs.patch(skip, fin);
+                }
             }
-            compile_stmts(fs, b, catch_body)?;
-            let end = fs.here();
-            fs.patch(skip, end);
         }
         StmtKind::FuncDef {
             name,
@@ -2586,15 +2711,49 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
                     }
                 }
             }
-            for _ in 0..fs.try_stack.len() {
-                fs.emit(OP_TRY_END);
-            }
-            match e {
-                Some(e) => compile_expr(fs, b, e)?,
-                None => {
-                    let nil = b.const_nil(s.line, 1)?;
-                    fs.emit_u8(OP_CONST, nil);
+            let stack = fs.try_stack.clone();
+            let has_finally = stack.iter().any(|c| c.finally.is_some());
+            // 有确保时先算好返回值放进临时槽：确保里改动同名变量不影响这次返回，
+            // 而确保里再 `返回` 会覆盖这一次（语义与常见语言一致）。
+            let ret_slot = if has_finally {
+                let col = e.as_ref().map(|x| x.col).unwrap_or(1);
+                let t = fs.alloc_temp(s.line, col)?;
+                match e {
+                    Some(x) => compile_expr(fs, b, x)?,
+                    None => {
+                        let nil = b.const_nil(s.line, 1)?;
+                        fs.emit_u8(OP_CONST, nil);
+                    }
                 }
+                fs.emit_u8(OP_STORE_LOCAL, t);
+                Some(t)
+            } else {
+                None
+            };
+            // 由内向外逐层退栈；带 `确保` 的先弹出处理器再内联执行确保
+            for i in (0..stack.len()).rev() {
+                if stack[i].armed {
+                    fs.emit(OP_TRY_END);
+                }
+                if let Some(fin) = stack[i].finally.clone() {
+                    let saved = fs.try_stack.clone();
+                    fs.try_stack.truncate(i);
+                    compile_stmts(fs, b, &fin)?;
+                    fs.try_stack = saved;
+                }
+            }
+            match ret_slot {
+                Some(t) => {
+                    fs.emit_u8(OP_LOAD_LOCAL, t);
+                    fs.free_temp(t);
+                }
+                None => match e {
+                    Some(e) => compile_expr(fs, b, e)?,
+                    None => {
+                        let nil = b.const_nil(s.line, 1)?;
+                        fs.emit_u8(OP_CONST, nil);
+                    }
+                },
             }
             // 方法帧的槽 0 是接收者，必须用 RETURN_METHOD 收尾。
             if fs.slots.contains_key("本") {

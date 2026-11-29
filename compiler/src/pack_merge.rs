@@ -597,9 +597,11 @@ impl<'a> Renamer<'a> {
                 body,
                 catch_name: _,
                 catch_body,
+                finally_body,
             } => {
                 self.stmts(body, false)?;
-                self.stmts(catch_body, false)
+                self.stmts(catch_body, false)?;
+                self.stmts(finally_body, false)
             }
         }
     }
@@ -887,12 +889,14 @@ fn local_decls(stmts: &[Stmt]) -> Vec<String> {
                     body,
                     catch_name,
                     catch_body,
+                    finally_body,
                 } => {
                     if let Some(n) = catch_name {
                         out.push(n.clone());
                     }
                     walk(body, out);
                     walk(catch_body, out);
+                    walk(finally_body, out);
                 }
                 _ => {}
             }
@@ -1101,8 +1105,11 @@ pub fn heap_estimate(stmts: &[Stmt], class_fields: &HashMap<String, usize>) -> u
                 StmtKind::Return(Some(e)) => expr(e, cf),
                 StmtKind::Return(None) => 0,
                 StmtKind::Try {
-                    body, catch_body, ..
-                } => walk_stmts(body, cf) + walk_stmts(catch_body, cf),
+                    body,
+                    catch_body,
+                    finally_body,
+                    ..
+                } => walk_stmts(body, cf) + walk_stmts(catch_body, cf) + walk_stmts(finally_body, cf),
                 _ => 0,
             };
         }
@@ -1176,10 +1183,14 @@ pub fn collect_imports(stmts: &[Stmt], out: &mut HashSet<String>) {
                 }
             }
             StmtKind::Try {
-                body, catch_body, ..
+                body,
+                catch_body,
+                finally_body,
+                ..
             } => {
                 collect_imports(body, out);
                 collect_imports(catch_body, out);
+                collect_imports(finally_body, out);
             }
             _ => {}
         }

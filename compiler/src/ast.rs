@@ -202,5 +202,7 @@ pub enum StmtKind {
         body: Vec<Stmt>,
         catch_name: Option<String>,
         catch_body: Vec<Stmt>,
+        /// `确保:` 块：正常结束、抛出（捕获前后）、返回/中断/继续离开时都执行；空表示没有。
+        finally_body: Vec<Stmt>,
     },
 }

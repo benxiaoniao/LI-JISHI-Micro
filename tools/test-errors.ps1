@@ -110,6 +110,13 @@ try {
         @{ file = "私有位置.jsh"; code = "E144"; stage = "编译" },
         @{ file = "私有重复.jsh"; code = "E144"; stage = "编译" },
         @{ file = "私有当值.jsh"; code = "E144"; stage = "编译" },
+        @{ file = "尝试缺捕获确保.jsh"; code = "E109"; stage = "编译" },
+        @{ file = "确保无尝试.jsh"; code = "E109"; stage = "编译" },
+        @{ file = "确保后捕获.jsh"; code = "E109"; stage = "编译" },
+        @{ file = "确保重复.jsh"; code = "E109"; stage = "编译" },
+        @{ file = "确保里再抛.jsh"; code = "E027"; stage = "运行" },
+        @{ file = "确保里返回初始化.jsh"; code = "E120"; stage = "编译" },
+        @{ file = "确保中断在外.jsh"; code = "E109"; stage = "编译" },
         @{ file = "用.jsh"; code = "E103"; stage = "编译" }
     )
     $fail = 0

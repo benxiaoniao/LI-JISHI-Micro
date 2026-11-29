@@ -1078,25 +1078,37 @@ impl Parser {
             Tok::Kw(Kw::Try) => {
                 self.pos += 1;
                 let body = self.parse_block()?;
-                if !matches!(self.peek().tok, Tok::Kw(Kw::Catch)) {
+                let mut has_catch = false;
+                let mut catch_name = None;
+                let mut catch_body = Vec::new();
+                if matches!(self.peek().tok, Tok::Kw(Kw::Catch)) {
+                    self.pos += 1;
+                    has_catch = true;
+                    catch_name = if let Tok::Ident(name) = self.peek().tok.clone() {
+                        self.pos += 1;
+                        Some(name)
+                    } else {
+                        None
+                    };
+                    catch_body = self.parse_block()?;
+                }
+                let mut finally_body = Vec::new();
+                if matches!(self.peek().tok, Tok::Kw(Kw::Finally)) {
+                    self.pos += 1;
+                    finally_body = self.parse_block()?;
+                }
+                if !has_catch && finally_body.is_empty() {
                     return Err(self.err(
                         "E109",
-                        "「尝试」块后面必须紧跟同层的「捕获」块",
+                        "「尝试」块后面必须紧跟同层的「捕获」或「确保」块",
                     ));
                 }
-                self.pos += 1;
-                let catch_name = if let Tok::Ident(name) = self.peek().tok.clone() {
-                    self.pos += 1;
-                    Some(name)
-                } else {
-                    None
-                };
-                let catch_body = self.parse_block()?;
                 Ok(Stmt {
                     kind: StmtKind::Try {
                         body,
                         catch_name,
                         catch_body,
+                        finally_body,
                     },
                     line,
                     is_private: false,
@@ -1105,6 +1117,10 @@ impl Parser {
             Tok::Kw(Kw::Catch) => Err(self.err(
                 "E109",
                 "「捕获」必须紧跟在「尝试」块之后",
+            )),
+            Tok::Kw(Kw::Finally) => Err(self.err(
+                "E109",
+                "「确保」必须紧跟在「尝试」或「捕获」块之后",
             )),
             Tok::Kw(Kw::Break) => {
                 self.pos += 1;

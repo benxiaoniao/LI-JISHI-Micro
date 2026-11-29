@@ -75,10 +75,14 @@ fn walk(stmts: &[Stmt], out: &mut Vec<Symbol>) {
             StmtKind::While(_, body) | StmtKind::Repeat(_, body) => walk(body, out),
             StmtKind::ForEach(_, _, body) | StmtKind::ForRange(_, _, _, body) => walk(body, out),
             StmtKind::Try {
-                body, catch_body, ..
+                body,
+                catch_body,
+                finally_body,
+                ..
             } => {
                 walk(body, out);
                 walk(catch_body, out);
+                walk(finally_body, out);
             }
             _ => {}
         }
