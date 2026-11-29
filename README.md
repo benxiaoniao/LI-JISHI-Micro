@@ -154,6 +154,8 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   `格式化时间([时间戳][, 时区])`、`时区偏移()`。时间用**砾纪元** `2026-01-01 UTC`
   （29 位整数装不下 Unix 秒，约到 2034-06 溢出）；没对时退回「编译时刻 + 开机时长」，
   编译时刻按 UTC 解释。F103 与主机只记时区、读软件时钟。示例 `examples/board/时间.jsh`。
+  上板实测（真实 2.4G 热点）：`时间设置(8, 8000)` 返回 0，约 0.8 秒；本地 `15:05:36` 与 UTC `07:05:36` 相差 8 小时；
+  未联网返回 2，超时返回 1（用不可达 NTP 地址本地注入复现，注入代码未提交）。
   日志见 [docs/verification/2026-11-29-li059-serial.txt](docs/verification/2026-11-29-li059-serial.txt)。
 - 板上性能基线（LI046 → LI054）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载。
   160 MHz 单核 RISC-V 实测：LI046 时 循环 30 万次 2.54 s、fib(23) 0.84 s、类 10 万次方法调用 1.53 s（约 1.6–2.0 MIPS）；
