@@ -858,6 +858,59 @@ JSON = { 路径 = "$jsonPath", 版本 = "^0.1.0" }
         ($installOk -and ($r.code -eq 0) -and ($out -eq "字典 4`n2.5 真 空`n{""甲"":[1,2.5,true,null]}")) `
         ($io + $r.out + "`n实际输出：" + $out)
 
+    # ---------- 17b-3. 标准库/数学 · 随机 · 格式化 源码包（LI055） ----------
+    $stdApp = Join-Path $root "examples/packages/标准库演示"
+    $stdJmb = Join-Path $sandbox "标准库示例.jmb"
+    $o = (& $micc pack --目录 $stdApp -o $stdJmb 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    $out = Run-Jmb $stdJmb
+    $expectStd = @(
+        "== 数学 ==",
+        "5! = 120",
+        "2^10 = 1024",
+        "gcd(84, 30) = 6",
+        "lcm(21, 6) = 42",
+        "97 质数: 真  91 质数: 假",
+        "== 格式化 ==",
+        "补零: 00042 07",
+        "千分位: 1,234,567 0 -9,876",
+        "百分比: 12.50% 67% 33.3%",
+        "== 随机 ==",
+        "前 5 个: [17, 98, 78, 39, 56]",
+        "区间 1..6: 2 6 2",
+        "重放一致: 真",
+        "捕获: 阶乘只接受非负整数",
+        "捕获: 百分比的分母不能为 0",
+        "捕获: 区间起点不能大于终点",
+        "捕获: 阶乘结果超出 29 位整数"
+    ) -join "`n"
+    Check "标准库/数学·随机·格式化：示例包打包并运行" (($code -eq 0) -and ($out -eq $expectStd)) ($o + "`n实际输出：" + $out)
+
+    $stdUse = Join-Path $sandbox "数学安装"
+    $mathPath = (Join-Path $root "标准库/数学") -replace '\\', '/'
+    $toml = @"
+[包]
+名字 = "数学安装"
+版本 = "1.0.0"
+入口 = "主.jsh"
+
+[依赖]
+数学 = { 路径 = "$mathPath", 版本 = "^0.1.0" }
+"@
+    $src = @"
+打印(数学.阶乘(6), 数学.整数幂(3, 4))
+打印(数学.最大公约数(1071, 462), 数学.最小公倍数(4, 6))
+打印(数学.质数判定(2), 数学.质数判定(9))
+"@
+    New-Pkg $stdUse $toml $src
+    $io = (& $micc install --目录 $stdUse 2>&1 | Out-String)
+    $installOk = ($LASTEXITCODE -eq 0) -and (Test-Path (Join-Path $stdUse ".砾/锁.toml"))
+    $r = Invoke-Pack $stdUse -Offline
+    $out = Run-Jmb (Join-Path $stdUse "数学安装.jmb")
+    Check "标准库/数学：install 后离线打包可运行" `
+        ($installOk -and ($r.code -eq 0) -and ($out -eq "720 81`n21 12`n真 假")) `
+        ($io + $r.out + "`n实际输出：" + $out)
+
     # ---------- 17c. 包内多文件模块（LI036） ----------
     $multiApp = Join-Path $root "examples/packages/多文件应用"
     $multiJmb = Join-Path $sandbox "多文件示例.jmb"
