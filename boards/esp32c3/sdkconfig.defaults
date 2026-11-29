@@ -17,6 +17,9 @@ CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
 # 1 kHz 节拍，和 JMK 的 1 ms 时基对齐。
 CONFIG_FREERTOS_HZ=1000
 
+# SNTP 对时（LI059）：留两个服务器位（ntp.aliyun.com / pool.ntp.org）。
+CONFIG_LWIP_SNTP_MAX_SERVERS=2
+
 # 蓝牙：BLE 外设（GATT 服务端）需要 Bluedroid + 4.2 特性。
 CONFIG_BT_ENABLED=y
 CONFIG_BT_BLUEDROID_ENABLED=y

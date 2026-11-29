@@ -1,6 +1,7 @@
 #include "jm_internal.h"
 #include "jm_native.h"
 #include "jm_port.h"
+#include "jm_timefmt.h"
 #include "stm32f103_port.h"
 #include "f103_native.h"
 #include "jmk.h"
@@ -983,9 +984,88 @@ static int n_irq_unbind(JmStateRef st, const JmValue *args, uint8_t nargs,
     return JM_NATIVE_OK;
 }
 
+/* ---------------- 时间（软件计时：编译时刻 + 开机时长） ---------------- */
+
+static int8_t s_tz_hours = 8;
+
+static uint32_t f103_unix_now(void) {
+    return jm_time_compile_epoch() + port_uptime_ms() / 1000u;
+}
+
+static int n_time_set(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t tz = 0;
+    if (jm_value_to_int(args[0], &tz) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "时区必须是整数小时");
+    }
+    if (tz < -12 || tz > 14) {
+        return jm_native_fail(st, JM_NE_PARAM, "时区范围 -12..14");
+    }
+    if (nargs >= 2) {
+        int32_t timeout = 0;
+        if (jm_value_to_int(args[1], &timeout) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "超时必须是整数毫秒");
+        }
+        if (timeout < 1000 || timeout > 30000) {
+            return jm_native_fail(st, JM_NE_PARAM, "超时范围 1000–30000 毫秒");
+        }
+    }
+    s_tz_hours = (int8_t)tz;
+    /* F103 没有网络：只记时区，时间戳继续走「编译时刻 + 开机时长」。 */
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_time_stamp(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int((int32_t)jm_time_since_epoch(f103_unix_now()));
+    return JM_NATIVE_OK;
+}
+
+static int n_time_format(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t tz = s_tz_hours;
+    uint32_t ts = jm_time_since_epoch(f103_unix_now());
+    if (nargs >= 1) {
+        int32_t v = 0;
+        if (jm_value_to_int(args[0], &v) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "时间戳必须是整数");
+        }
+        ts = (uint32_t)v;
+    }
+    if (nargs >= 2) {
+        if (jm_value_to_int(args[1], &tz) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "时区必须是整数小时");
+        }
+        if (tz < -12 || tz > 14) {
+            return jm_native_fail(st, JM_NE_PARAM, "时区范围 -12..14");
+        }
+    }
+    char buf[24];
+    jm_time_format(ts, (int)tz, buf, sizeof buf);
+    *out = jm_value_int(0);
+    /* 复用运行时的文本构造：native 只返回借用，构造走 jm_value_make_text。 */
+    if (jm_value_make_text(st, buf, (uint32_t)strlen(buf), out) != 0) {
+        return jm_native_fail(st, JM_NE_NOMEM, "文本分配失败");
+    }
+    return JM_NATIVE_OK;
+}
+
+static int n_time_zone(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int(s_tz_hours);
+    return JM_NATIVE_OK;
+}
+
 /* 表项由 micc --emit-native-header 生成，见 runtime/include/jm_native_table.h */
 static const JmNativeEntry F103_TABLE[] = {
     F103_NATIVE_TABLE_INIT
+};
+
+static const JmNativeEntry TIME_TABLE[] = {
+    ESP32C3_TIME_TABLE_INIT
 };
 
 static const JmNativeEntry ADC_TABLE[] = {
@@ -1034,6 +1114,9 @@ int f103_native_register(void) {
         return -1;
     }
     if (jm_native_register(BUS_TABLE, (uint8_t)F103_BUS_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(TIME_TABLE, (uint8_t)ESP32C3_TIME_ENTRY_COUNT) != 0) {
         return -1;
     }
     return 0;

@@ -20,6 +20,9 @@
 #include "esp_https_ota.h"
 #include "esp_http_client.h"
 #include "esp_sleep.h"
+#include "esp_sntp.h"
+#include <time.h>
+#include "jm_timefmt.h"
 #include "esp_littlefs.h"
 #include <sys/stat.h>
 #include <dirent.h>
@@ -1917,6 +1920,101 @@ static int n_spi_write_block(JmStateRef st, const JmValue *args, uint8_t nargs, 
     return JM_NATIVE_OK;
 }
 
+/* ---------------- 时间（SNTP） ---------------- */
+
+/* 时区偏移（小时，默认 8 = 东八区）；对时成功后 time() 就是真实时间。 */
+static int8_t s_tz_hours = 8;
+static int s_sntp_started;
+
+/* 当前 Unix 秒：对过时用系统时间，没对时退回「编译时刻 + 开机时长」。 */
+static uint32_t time_unix_now(void) {
+    time_t now = time(NULL);
+    if ((uint32_t)now >= jm_time_epoch_base()) {
+        return (uint32_t)now;
+    }
+    return jm_time_compile_epoch() + (uint32_t)(esp_timer_get_time() / 1000000);
+}
+
+static int n_time_set(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t tz = 0;
+    int32_t timeout = 5000;
+    if (jm_value_to_int(args[0], &tz) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "时区必须是整数小时");
+    }
+    if (tz < -12 || tz > 14) {
+        return jm_native_fail(st, JM_NE_PARAM, "时区范围 -12..14");
+    }
+    if (nargs >= 2) {
+        if (jm_value_to_int(args[1], &timeout) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "超时必须是整数毫秒");
+        }
+        if (timeout < 1000 || timeout > 30000) {
+            return jm_native_fail(st, JM_NE_PARAM, "超时范围 1000–30000 毫秒");
+        }
+    }
+    s_tz_hours = (int8_t)tz;
+    if (!s_got_ip) {
+        *out = jm_value_int(2); /* 未联网：只记时区，用软件计时 */
+        return JM_NATIVE_OK;
+    }
+    if (!s_sntp_started) {
+        esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+        esp_sntp_setservername(0, "ntp.aliyun.com");
+        esp_sntp_setservername(1, "pool.ntp.org");
+        esp_sntp_init();
+        s_sntp_started = 1;
+    }
+    int64_t start = esp_timer_get_time();
+    while ((uint32_t)time(NULL) < jm_time_epoch_base()) {
+        if ((esp_timer_get_time() - start) / 1000 > timeout) {
+            *out = jm_value_int(1); /* 超时 */
+            return JM_NATIVE_OK;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_time_stamp(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int((int32_t)jm_time_since_epoch(time_unix_now()));
+    return JM_NATIVE_OK;
+}
+
+static int n_time_format(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t tz = s_tz_hours;
+    uint32_t ts = jm_time_since_epoch(time_unix_now());
+    if (nargs >= 1) {
+        int32_t v = 0;
+        if (jm_value_to_int(args[0], &v) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "时间戳必须是整数");
+        }
+        ts = (uint32_t)v;
+    }
+    if (nargs >= 2) {
+        if (jm_value_to_int(args[1], &tz) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "时区必须是整数小时");
+        }
+        if (tz < -12 || tz > 14) {
+            return jm_native_fail(st, JM_NE_PARAM, "时区范围 -12..14");
+        }
+    }
+    char buf[24];
+    jm_time_format(ts, (int)tz, buf, sizeof buf);
+    return make_text(st, buf, (uint32_t)strlen(buf), out);
+}
+
+static int n_time_zone(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int(s_tz_hours);
+    return JM_NATIVE_OK;
+}
+
 /* ---------------- 文件（LittleFS） ---------------- */
 
 #define FS_BASE "/littlefs"
@@ -2162,6 +2260,10 @@ static const JmNativeEntry FS_TABLE[] = {
     ESP32C3_FS_TABLE_INIT
 };
 
+static const JmNativeEntry TIME_TABLE[] = {
+    ESP32C3_TIME_TABLE_INIT
+};
+
 /*
  * 基础外设：名字与参数个数和 compiler/src/native_spec.rs 里的 `引脚/ADC/定时器/总线` 完全一致，
  * 只是实现换成 ESP32-C3 的驱动。这里手写表项（不用生成宏），因为规格里的表名/C 前缀属于 F103 侧。
@@ -2215,6 +2317,9 @@ int esp32c3_native_register(void) {
         return -1;
     }
     if (jm_native_register(FS_TABLE, (uint8_t)ESP32C3_FS_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(TIME_TABLE, (uint8_t)ESP32C3_TIME_ENTRY_COUNT) != 0) {
         return -1;
     }
     if (jm_native_register(GPIO_TABLE, (uint8_t)(sizeof(GPIO_TABLE) / sizeof(GPIO_TABLE[0]))) != 0) {

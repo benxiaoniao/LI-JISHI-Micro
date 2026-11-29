@@ -117,7 +117,8 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 - Wi-Fi 只支持 **2.4 GHz**：5G SSID 连不上，联调请用 2.4G 热点。
 - 时基用 `esp_timer`，延时/让出直接交 FreeRTOS；不移植 JMK 的 Cortex-M 切换汇编。
 - 原生模块：`网络`（扫描/连接/状态/地址/HTTP GET/断开）、`蓝牙`（BLE 广播 + GATT 读写与通知）、
-  `系统`（延时毫秒、毫秒计数、微秒计数）、`文件`（读写/追加/存在/列表/删除，LittleFS）。
+  `系统`（延时毫秒、毫秒计数、微秒计数）、`文件`（读写/追加/存在/列表/删除，LittleFS）、
+  `时间`（SNTP 对时、格式化、时区偏移）。
   规格在 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)，头文件与语言卡同源生成。
 - 基础外设（LI047）：`导入 引脚 / ADC / 定时器 / 总线` 与 F103 同名同参数，引脚号直接用 GPIO 号 0–21
   （11–17 是片内 Flash）；自检示例 `examples\board\外设自检.jsh` 覆盖 GPIO 回读、定时器、ADC、I2C 扫描与 SPI 回环。
@@ -149,6 +150,11 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   同一份 `.jsh` 在主机与板上逐字同输出。示例 `examples\board\文件.jsh`、`examples\board\文件持久.jsh`；
   上板实测每次复位计数 +1（`第 2 → 3 → 4 次开机`），整片重烧应用后文件仍在。
   日志见 [docs/verification/2026-11-29-li058-serial.txt](docs/verification/2026-11-29-li058-serial.txt)。
+- 时间（LI059）：`导入 时间` 提供 `时间设置(时区[, 超时])`（C3 上做 SNTP 对时）、`时间戳()`、
+  `格式化时间([时间戳][, 时区])`、`时区偏移()`。时间用**砾纪元** `2026-01-01 UTC`
+  （29 位整数装不下 Unix 秒，约到 2034-06 溢出）；没对时退回「编译时刻 + 开机时长」，
+  编译时刻按 UTC 解释。F103 与主机只记时区、读软件时钟。示例 `examples/board/时间.jsh`。
+  日志见 [docs/verification/2026-11-29-li059-serial.txt](docs/verification/2026-11-29-li059-serial.txt)。
 - 板上性能基线（LI046 → LI054）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载。
   160 MHz 单核 RISC-V 实测：LI046 时 循环 30 万次 2.54 s、fib(23) 0.84 s、类 10 万次方法调用 1.53 s（约 1.6–2.0 MIPS）；
   LI053 的 IRAM + 跳转表与 LI054 的内联引用计数 + 计算跳转 + `-O3` 之后为 **1.79 s / 0.61 s / 1.16 s
