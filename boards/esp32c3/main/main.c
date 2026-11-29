@@ -26,7 +26,7 @@ void app_main(void)
     if (esp32c3_native_register() != 0) {
         port_log("[原生] 登记失败\r\n");
     } else {
-        port_log("[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级\r\n");
+        port_log("[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级 / 文件\r\n");
     }
 
     /* OTA 回滚：新固件启动起来且原生表登记成功就确认有效。

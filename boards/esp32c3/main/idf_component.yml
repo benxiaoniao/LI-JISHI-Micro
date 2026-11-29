@@ -1,0 +1,5 @@
+## 砾（LI）ESP32-C3 的组件依赖
+## 文件表（LI058）需要 LittleFS：ESP-IDF 不自带，用组件管理器取官方包。
+## 首次构建会下载到暂存工程的 managed_components/，之后走缓存。
+dependencies:
+  joltwallet/littlefs: "~1.14.6"

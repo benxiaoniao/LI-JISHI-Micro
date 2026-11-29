@@ -1,0 +1,96 @@
+# LI058 上板取证：文件表（LittleFS）— 2026-11-29
+
+板卡：ESP32-C3（4 MB 片内 Flash，USB 串口 COM6，115200 8N1）
+固件：`tools/build-firmware-esp32c3.ps1 -Example "board/文件" -Flash -Port COM6`
+分区表新增 `storage`（0x3F0000，64 KB，子类型 spiffs），挂 LittleFS。
+
+## 1. 启动日志确认分区表
+
+```
+I (25) boot: ## Label            Usage          Type ST Offset   Length
+I (26) boot:  0 nvs              WiFi data        01 02 00009000 00004000
+I (26) boot:  1 otadata          OTA data         01 00 0000d000 00002000
+I (26) boot:  2 phy_init         RF data          01 01 0000f000 00001000
+I (26) boot:  3 ota_0            OTA app          00 10 00010000 001f0000
+I (27) boot:  4 ota_1            OTA app          00 11 00200000 001f0000
+I (27) boot:  5 storage          Unknown data     01 82 003f0000 00010000
+I (27) boot: End of partition table
+```
+
+## 2. 文件表六项功能（`-Example "board/文件"`）
+
+```
+[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级 / 文件
+[砾] 开始执行
+写: 真
+追加: 真
+读: 第一行
+第二行
+存在: 真
+读不存在的: 空
+列表:
+清单.txt
+温度.txt
+笔记.txt
+删除: 真
+删除后存在: 假
+[砾] 程序正常结束
+```
+
+与主机端口（`tools/test-fs.ps1` 基准 `tests/expected/文件.txt`）逐字一致。
+
+## 3. 断电持久化（`-Example "board/文件持久"`，RTS 复位三次）
+
+程序每次开机读回 `板载/开机次数.txt` 再 +1 写回。复位用 `build/li058/reset_capture.py`：
+DTR=1 保持、RTS 脉冲（等效按 RESET / 断电重启，LittleFS 数据在 Flash 里）。
+
+第一次（烧录后首次运行，格式化 storage 后写入）：
+
+```
+写回: 真
+第 2 次开机
+列表: 开机次数.txt
+[砾] 程序正常结束
+```
+
+第二次复位：
+
+```
+rst:0x15 (USB_UART_CHIP_RESET),boot:0xd (SPI_FAST_FLASH_BOOT)
+写回: 真
+第 3 次开机
+列表: 开机次数.txt
+[砾] 程序正常结束
+```
+
+第三次复位：
+
+```
+rst:0x15 (USB_UART_CHIP_RESET),boot:0xd (SPI_FAST_FLASH_BOOT)
+写回: 真
+第 4 次开机
+列表: 开机次数.txt
+[砾] 程序正常结束
+```
+
+期间整片重烧过一次应用（`idf.py flash` 只写 bootloader / 分区表 / otadata / 应用，不碰 `storage`），
+计数继续从 2 开始递增，说明数据确实落在 Flash 的 `storage` 分区，而不是 RAM。
+
+## 4. 主机端口回归（`tools/test-fs.ps1`）
+
+```
+[通过] 文件：写/追加/读/列表/删除（首跑）
+[通过] 文件：重复运行输出一致
+[通过] 文件：写入进程
+[通过] 文件：另一个进程读回（持久化）
+[通过] 文件：路径含 .. 报 E030
+文件用例：全部通过
+```
+
+## 5. 体积
+
+```
+C3   Flash 1773312 B / 2031616 B（87.29%），剩余 258304 B；静态 RAM 82172 B
+     （基线 1730288 / 77540：+43024 B / +4632 B）
+F103 类示例 FLASH 53704 B / RAM 17412 B（不变；不登记 文件 表，无新增代码）
+```

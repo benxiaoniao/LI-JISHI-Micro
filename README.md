@@ -117,7 +117,8 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 - Wi-Fi 只支持 **2.4 GHz**：5G SSID 连不上，联调请用 2.4G 热点。
 - 时基用 `esp_timer`，延时/让出直接交 FreeRTOS；不移植 JMK 的 Cortex-M 切换汇编。
 - 原生模块：`网络`（扫描/连接/状态/地址/HTTP GET/断开）、`蓝牙`（BLE 广播 + GATT 读写与通知）、
-  `系统`（延时毫秒、毫秒计数、微秒计数）。规格在 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)，头文件与语言卡同源生成。
+  `系统`（延时毫秒、毫秒计数、微秒计数）、`文件`（读写/追加/存在/列表/删除，LittleFS）。
+  规格在 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)，头文件与语言卡同源生成。
 - 基础外设（LI047）：`导入 引脚 / ADC / 定时器 / 总线` 与 F103 同名同参数，引脚号直接用 GPIO 号 0–21
   （11–17 是片内 Flash）；自检示例 `examples\board\外设自检.jsh` 覆盖 GPIO 回读、定时器、ADC、I2C 扫描与 SPI 回环。
 - 联网应用层（LI049）：`网络请求` 支持超时、重试与 `chunked`；`导入 消息` 是 MQTT 客户端（`mqtt://` 与
@@ -141,6 +142,13 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   并继续执行到结束；`深睡秒(5)` 连跑 30 轮，每轮都是完整启动横幅且脚本从头开始，端口消失到重新枚举
   5.37 s / 5.36 s。日志见 [docs/verification/2026-11-28-li052-sleep.txt](docs/verification/2026-11-28-li052-sleep.txt)。
   注意：深睡紧贴的最后一行打印会随 USB 掉电压掉，取证要看时间线。
+- 持久化存储（LI058）：`导入 文件` 提供 `文件读/文件写/文件追加/文件存在/文件列表/文件删除`，
+  存储区是分区表里的 `storage`（64 KB，LittleFS；`joltwallet/littlefs` 组件）。路径写相对路径
+  （不带前导 `/`、不能含 `..`、≤60 字节），写入会自动建父目录；内容 ≤1024 字节、单次最多读 2048 字节。
+  F103 固件不登记这张表（调用会落到运行时「名字未定义」），主机端口用 `JM_HOST_FS`（默认 `build/hostfs`）做替身，
+  同一份 `.jsh` 在主机与板上逐字同输出。示例 `examples\board\文件.jsh`、`examples\board\文件持久.jsh`；
+  上板实测每次复位计数 +1（`第 2 → 3 → 4 次开机`），整片重烧应用后文件仍在。
+  日志见 [docs/verification/2026-11-29-li058-serial.txt](docs/verification/2026-11-29-li058-serial.txt)。
 - 板上性能基线（LI046 → LI054）：`examples\board\性能板测.jsh` 用 `微秒计数` 跑与 `tests/bench` 同构的三个负载。
   160 MHz 单核 RISC-V 实测：LI046 时 循环 30 万次 2.54 s、fib(23) 0.84 s、类 10 万次方法调用 1.53 s（约 1.6–2.0 MIPS）；
   LI053 的 IRAM + 跳转表与 LI054 的内联引用计数 + 计算跳转 + `-O3` 之后为 **1.79 s / 0.61 s / 1.16 s
@@ -149,7 +157,8 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   静态 RAM **77 540 B**（含 1 KB 计算跳转派发表，片内 400 KB 由 IDF 动态分配）；
   基线入库在 `tools\size-baseline\esp32c3.json`，对比命令 `tools\size-report.ps1 -Board esp32c3`。
   MQTT + TLS 让镜像比 LI048 的 1 462 640 B 增加约 196 KB，OTA（esp_https_ota）再加约 49 KB；
-  LI053/LI054 把解释器热点搬进 IRAM 并重写分派（`.iram0.text` 146 482 B），换回三个基准负载 1.4× 左右。
+  LI053/LI054 把解释器热点搬进 IRAM 并重写分派（`.iram0.text` 146 482 B），换回三个基准负载 1.4× 左右；
+  LI058 接 LittleFS（`storage` 64 KB）后为 **1 773 312 B（87.29%）/ 82 172 B**，应用分区仍余 258 304 B。
 - 构建脚本会把源码镜像到纯 ASCII 暂存目录再编译：riscv32-esp-elf-gcc 在 Windows 上不接受含中文的绝对路径
   （命令行和 `.ninja_deps`/`.rsp` 都一样），ccache 也会因此崩，脚本已关掉 ccache。
 - 产物：`build\esp32c3\jishi_esp32c3.bin`（应用）、`jishi_esp32c3.elf/.map`、`bootloader.bin`、`partition-table.bin`；

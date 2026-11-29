@@ -84,6 +84,15 @@ else {
     Write-Host "  [PASS] 编译通过（导入 总线 + SPI）"
 }
 
+& $micc (Join-Path $root "examples/board/文件.jsh") -o (Join-Path $root "build/native-fs-ok.jmb") | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  [FAIL] 文件表示例被拒绝"
+    $script:fail++
+}
+else {
+    Write-Host "  [PASS] 编译通过（导入 文件）"
+}
+
 function Expect-CompileError {
     param([string]$File, [string]$Code, [string]$Title)
     Write-Host ("== " + $Title)
@@ -142,9 +151,13 @@ Expect-CompileError "tests/errors/中断名拼错.jsh" "E115" "外部中断：�
 Expect-CompileError "tests/errors/中断参数个数.jsh" "E115" "外部中断：参数个数不符应报 E115"
 Expect-CompileError "tests/errors/中断未导入.jsh" "E113" "外部中断：未导入就调用应报 E113"
 
+Expect-CompileError "tests/errors/文件名拼错.jsh" "E115" "文件：名字拼错应报 E115"
+Expect-CompileError "tests/errors/文件参数个数.jsh" "E115" "文件：参数个数不符应报 E115"
+Expect-CompileError "tests/errors/文件未导入.jsh" "E113" "文件：未导入就调用应报 E113"
+
 if ($script:fail -ne 0) {
     Write-Host ("原生导入回归失败：" + $script:fail + " 项")
     exit 1
 }
-Write-Host "原生导入回归：37/37 通过（引脚 / ADC / 定时器 / 队列 / 信号量 / 外部中断 / PWM / 总线 / SPI 各 3 个错误用例，任务 2 个错误用例；8 个正确示例）"
+Write-Host "原生导入回归：41/41 通过（引脚 / ADC / 定时器 / 队列 / 信号量 / 外部中断 / PWM / 总线 / SPI / 文件 各 3 个错误用例，任务 2 个错误用例；9 个正确示例）"
 exit 0

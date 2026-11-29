@@ -174,6 +174,24 @@
 
 #endif /* ESP32C3_SYS_TABLE_H */
 
+/* 原生表 esp32c3_fs：6 项 */
+#ifndef ESP32C3_FS_TABLE_H
+#define ESP32C3_FS_TABLE_H
+
+#define ESP32C3_FS_TABLE_NAME "esp32c3_fs"
+#define ESP32C3_FS_ENTRY_COUNT 6u
+
+/* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
+#define ESP32C3_FS_TABLE_INIT \
+    {"文件读", n_fs_read, 1u, 2u, 0u, 0u}, \
+    {"文件写", n_fs_write, 2u, 2u, 0u, 0u}, \
+    {"文件追加", n_fs_append, 2u, 2u, 0u, 0u}, \
+    {"文件存在", n_fs_exists, 1u, 1u, 0u, 0u}, \
+    {"文件列表", n_fs_list, 1u, 1u, 0u, 0u}, \
+    {"文件删除", n_fs_remove, 1u, 1u, 0u, 0u}
+
+#endif /* ESP32C3_FS_TABLE_H */
+
 /* 原生表 esp32c3_mqtt：6 项 */
 #ifndef ESP32C3_MQTT_TABLE_H
 #define ESP32C3_MQTT_TABLE_H

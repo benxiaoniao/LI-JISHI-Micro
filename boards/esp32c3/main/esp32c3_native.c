@@ -20,6 +20,10 @@
 #include "esp_https_ota.h"
 #include "esp_http_client.h"
 #include "esp_sleep.h"
+#include "esp_littlefs.h"
+#include <sys/stat.h>
+#include <dirent.h>
+#include <errno.h>
 #include "nvs_flash.h"
 #include "mqtt_client.h"
 
@@ -1913,6 +1917,225 @@ static int n_spi_write_block(JmStateRef st, const JmValue *args, uint8_t nargs, 
     return JM_NATIVE_OK;
 }
 
+/* ---------------- 文件（LittleFS） ---------------- */
+
+#define FS_BASE "/littlefs"
+#define FS_MAX_PATH 80
+#define FS_MAX_CONTENT 1024
+#define FS_MAX_READ 2048
+#define FS_MAX_NAMES 16
+#define FS_NAME_LEN 32
+
+/* 0 未尝试，1 已挂载，-1 挂载失败（分区不存在/格式化失败）。 */
+static int s_fs_state;
+
+static int fs_mount(void) {
+    if (s_fs_state != 0) {
+        return s_fs_state == 1 ? 0 : -1;
+    }
+    esp_vfs_littlefs_conf_t conf = {
+        .base_path = FS_BASE,
+        .partition_label = "storage",
+        .format_if_mount_failed = true,
+        .dont_mount = false,
+    };
+    esp_err_t err = esp_vfs_littlefs_register(&conf);
+    if (err != ESP_OK) {
+        ESP_LOGE("jishi-fs", "LittleFS 挂载失败：%s", esp_err_to_name(err));
+        s_fs_state = -1;
+        return -1;
+    }
+    s_fs_state = 1;
+    return 0;
+}
+
+/* 校验相对路径并拼成 VFS 绝对路径：无前导 `/`、无 `..`、≤60 字节。 */
+static int fs_path(JmStateRef st, JmValue v, char *out, size_t cap, int allow_empty) {
+    const char *s = NULL;
+    uint32_t n = 0;
+    if (jm_value_text(v, &s, &n) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "路径必须是文本");
+    }
+    if (n > 60) {
+        return jm_native_fail(st, JM_NE_PARAM, "路径最长 60 字节");
+    }
+    if (!allow_empty && n == 0) {
+        return jm_native_fail(st, JM_NE_PARAM, "路径不能是空文本");
+    }
+    if (n > 0 && s[0] == '/') {
+        return jm_native_fail(st, JM_NE_PARAM, "路径要写成相对路径（不要前导 /）");
+    }
+    for (uint32_t i = 0; i + 1 < n; i++) {
+        if (s[i] == '.' && s[i + 1] == '.') {
+            return jm_native_fail(st, JM_NE_PARAM, "路径不能含 ..");
+        }
+    }
+    int m = snprintf(out, cap, FS_BASE "/%.*s", (int)n, s);
+    if (m < 0 || (size_t)m >= cap) {
+        return jm_native_fail(st, JM_NE_PARAM, "路径太长");
+    }
+    return 0;
+}
+
+/* 逐级建目录，已存在忽略。 */
+static void fs_mkdirs(char *path) {
+    for (char *p = path + 1; *p; p++) {
+        if (*p != '/') {
+            continue;
+        }
+        *p = '\0';
+        mkdir(path, 0777);
+        *p = '/';
+    }
+}
+
+static int fs_read_text_arg(JmStateRef st, JmValue v, const char **s, uint32_t *n) {
+    if (jm_value_text(v, s, n) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "内容必须是文本");
+    }
+    if (*n > FS_MAX_CONTENT) {
+        return jm_native_fail(st, JM_NE_PARAM, "内容最长 1024 字节");
+    }
+    return 0;
+}
+
+static int n_fs_read(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    char path[FS_MAX_PATH];
+    int32_t max = 512;
+    if (nargs >= 2) {
+        if (jm_value_to_int(args[1], &max) != 0) {
+            return jm_native_fail(st, JM_NE_TYPE, "最大字节必须是整数");
+        }
+        if (max < 1 || max > FS_MAX_READ) {
+            return jm_native_fail(st, JM_NE_PARAM, "最大字节范围 1–2048");
+        }
+    }
+    if (fs_path(st, args[0], path, sizeof path, 0) != 0) {
+        return -1;
+    }
+    if (fs_mount() != 0) {
+        return jm_native_fail(st, JM_NE_HW, "存储区挂载失败");
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        *out = jm_value_nil();
+        return JM_NATIVE_OK;
+    }
+    static char buf[FS_MAX_READ];
+    size_t got = fread(buf, 1, (size_t)max, f);
+    fclose(f);
+    return make_text(st, buf, (uint32_t)got, out);
+}
+
+static int fs_write_common(JmStateRef st, const JmValue *args, JmValue *out, const char *mode) {
+    char path[FS_MAX_PATH];
+    const char *s = NULL;
+    uint32_t n = 0;
+    if (fs_path(st, args[0], path, sizeof path, 0) != 0) {
+        return -1;
+    }
+    if (fs_read_text_arg(st, args[1], &s, &n) != 0) {
+        return -1;
+    }
+    if (fs_mount() != 0) {
+        return jm_native_fail(st, JM_NE_HW, "存储区挂载失败");
+    }
+    fs_mkdirs(path);
+    FILE *f = fopen(path, mode);
+    if (!f) {
+        *out = jm_value_bool(0);
+        return JM_NATIVE_OK;
+    }
+    size_t put = n ? fwrite(s, 1, n, f) : 0;
+    int ok = (fclose(f) == 0) && (put == n);
+    *out = jm_value_bool(ok);
+    return JM_NATIVE_OK;
+}
+
+static int n_fs_write(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    return fs_write_common(st, args, out, "wb");
+}
+
+static int n_fs_append(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    return fs_write_common(st, args, out, "ab");
+}
+
+static int n_fs_exists(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    char path[FS_MAX_PATH];
+    if (fs_path(st, args[0], path, sizeof path, 0) != 0) {
+        return -1;
+    }
+    if (fs_mount() != 0) {
+        return jm_native_fail(st, JM_NE_HW, "存储区挂载失败");
+    }
+    struct stat sb;
+    *out = jm_value_bool(stat(path, &sb) == 0);
+    return JM_NATIVE_OK;
+}
+
+static int name_cmp(const void *a, const void *b) {
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static int n_fs_list(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    char path[FS_MAX_PATH];
+    if (fs_path(st, args[0], path, sizeof path, 1) != 0) {
+        return -1;
+    }
+    if (fs_mount() != 0) {
+        return jm_native_fail(st, JM_NE_HW, "存储区挂载失败");
+    }
+    DIR *d = opendir(path);
+    if (!d) {
+        *out = jm_value_nil();
+        return JM_NATIVE_OK;
+    }
+    static char names[FS_MAX_NAMES][FS_NAME_LEN];
+    int count = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && count < FS_MAX_NAMES) {
+        if (e->d_name[0] == '.' &&
+            (e->d_name[1] == '\0' || (e->d_name[1] == '.' && e->d_name[2] == '\0'))) {
+            continue;
+        }
+        snprintf(names[count], FS_NAME_LEN, "%.*s", FS_NAME_LEN - 1, e->d_name);
+        count++;
+    }
+    closedir(d);
+    qsort(names, (size_t)count, FS_NAME_LEN, name_cmp);
+    static char text[FS_MAX_READ];
+    uint32_t len = 0;
+    for (int i = 0; i < count; i++) {
+        uint32_t k = (uint32_t)strlen(names[i]);
+        if (len + k + 1 >= sizeof text) {
+            break;
+        }
+        if (i) {
+            text[len++] = '\n';
+        }
+        memcpy(text + len, names[i], k);
+        len += k;
+    }
+    return make_text(st, text, len, out);
+}
+
+static int n_fs_remove(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    char path[FS_MAX_PATH];
+    if (fs_path(st, args[0], path, sizeof path, 0) != 0) {
+        return -1;
+    }
+    if (fs_mount() != 0) {
+        return jm_native_fail(st, JM_NE_HW, "存储区挂载失败");
+    }
+    *out = jm_value_bool(remove(path) == 0);
+    return JM_NATIVE_OK;
+}
+
 /* ---------------- 登记 ---------------- */
 
 static const JmNativeEntry NET_TABLE[] = {
@@ -1933,6 +2156,10 @@ static const JmNativeEntry MQTT_TABLE[] = {
 
 static const JmNativeEntry OTA_TABLE[] = {
     ESP32C3_OTA_TABLE_INIT
+};
+
+static const JmNativeEntry FS_TABLE[] = {
+    ESP32C3_FS_TABLE_INIT
 };
 
 /*
@@ -1985,6 +2212,9 @@ int esp32c3_native_register(void) {
         return -1;
     }
     if (jm_native_register(OTA_TABLE, (uint8_t)ESP32C3_OTA_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(FS_TABLE, (uint8_t)ESP32C3_FS_ENTRY_COUNT) != 0) {
         return -1;
     }
     if (jm_native_register(GPIO_TABLE, (uint8_t)(sizeof(GPIO_TABLE) / sizeof(GPIO_TABLE[0]))) != 0) {

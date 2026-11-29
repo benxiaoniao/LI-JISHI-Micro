@@ -1,8 +1,11 @@
-# 砾（LI）ESP32-C3 分区表：4 MB Flash，双 OTA 槽（LI050）
+# 砾（LI）ESP32-C3 分区表：4 MB Flash，双 OTA 槽（LI050）+ 存储区（LI058）
 #
 # 每槽 0x1F0000（约 1.94 MB）：LI049 接 mqtts 后应用约 1.66 MB，两槽都能装下。
 # otadata 记录当前启动槽；配合 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE，
 # 新固件首次启动处于 pending-verify，未确认就复位会回滚到旧槽。
+#
+# storage（0x3F0000 起 64 KB）挂 LittleFS，放砾程序的持久化文件；
+# 子类型用 spiffs（0x82）——esp_littlefs 认这个通用数据分区。
 #
 # Name,   Type, SubType, Offset,   Size,     Flags
 nvs,      data, nvs,     0x9000,   0x4000,
@@ -10,3 +13,4 @@ otadata,  data, ota,     0xd000,   0x2000,
 phy_init, data, phy,     0xf000,   0x1000,
 ota_0,    app,  ota_0,   0x10000,  0x1F0000,
 ota_1,    app,  ota_1,   0x200000, 0x1F0000,
+storage,  data, spiffs,  0x3F0000, 0x10000,

@@ -1,5 +1,12 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #include "jm_native.h"
 #include "jm_native_table.h"
 #include "jm_port.h"
@@ -917,6 +924,218 @@ static int n_delay(JmStateRef st, const JmValue *args, uint8_t nargs,
     return JM_NATIVE_OK;
 }
 
+/* ---------------- 文件（主机替身：仓库根 build/hostfs） ---------------- */
+
+#define FS_ROOT_DEFAULT "build/hostfs"
+#define FS_MAX_PATH 208
+#define FS_MAX_CONTENT 1024
+#define FS_MAX_READ 2048
+#define FS_MAX_NAMES 16
+#define FS_NAME_LEN 32
+
+/* 主机侧路径分隔符：统一成 `/`，Windows 的 CRT 也认。 */
+static const char *fs_root(void) {
+    const char *env = getenv("JM_HOST_FS");
+    return (env && *env) ? env : FS_ROOT_DEFAULT;
+}
+
+static int host_mkdir(const char *p) {
+#ifdef _WIN32
+    return _mkdir(p);
+#else
+    return mkdir(p, 0777);
+#endif
+}
+
+/* 相对路径校验（与板上同一套规则），并拼成主机路径。 */
+static int fs_path(JmStateRef st, JmValue v, char *out, size_t cap, int allow_empty) {
+    const char *s = NULL;
+    uint32_t n = 0;
+    if (jm_value_text(v, &s, &n) != 0) {
+        return n_fail(st, JM_NE_TYPE, "路径必须是文本");
+    }
+    if (n > 60) {
+        return n_fail(st, JM_NE_PARAM, "路径最长 60 字节");
+    }
+    if (!allow_empty && n == 0) {
+        return n_fail(st, JM_NE_PARAM, "路径不能是空文本");
+    }
+    if (n > 0 && s[0] == '/') {
+        return n_fail(st, JM_NE_PARAM, "路径要写成相对路径（不要前导 /）");
+    }
+    for (uint32_t i = 0; i + 1 < n; i++) {
+        if (s[i] == '.' && s[i + 1] == '.') {
+            return n_fail(st, JM_NE_PARAM, "路径不能含 ..");
+        }
+    }
+    int m = snprintf(out, cap, "%s/%.*s", fs_root(), (int)n, s);
+    if (m < 0 || (size_t)m >= cap) {
+        return n_fail(st, JM_NE_PARAM, "路径太长");
+    }
+    return 0;
+}
+
+static void fs_mkdirs(char *path) {
+    for (char *p = path + 1; *p; p++) {
+        if (*p != '/') {
+            continue;
+        }
+        *p = '\0';
+        host_mkdir(path);
+        *p = '/';
+    }
+}
+
+static int fs_content(JmStateRef st, JmValue v, const char **s, uint32_t *n) {
+    if (jm_value_text(v, s, n) != 0) {
+        return n_fail(st, JM_NE_TYPE, "内容必须是文本");
+    }
+    if (*n > FS_MAX_CONTENT) {
+        return n_fail(st, JM_NE_PARAM, "内容最长 1024 字节");
+    }
+    return 0;
+}
+
+static int n_fs_read(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    char path[FS_MAX_PATH];
+    int32_t max = 512;
+    if (nargs >= 2) {
+        if (jm_value_to_int(args[1], &max) != 0) {
+            return n_fail(st, JM_NE_TYPE, "最大字节必须是整数");
+        }
+        if (max < 1 || max > FS_MAX_READ) {
+            return n_fail(st, JM_NE_PARAM, "最大字节范围 1–2048");
+        }
+    }
+    if (fs_path(st, args[0], path, sizeof path, 0) != 0) {
+        return -1;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        *out = jm_value_nil();
+        return JM_NATIVE_OK;
+    }
+    static char buf[FS_MAX_READ];
+    size_t got = fread(buf, 1, (size_t)max, f);
+    fclose(f);
+    if (jm_value_make_text(st, buf, (uint32_t)got, out) != 0) {
+        (void)n_fail(st, JM_NE_NOMEM, "文本分配失败");
+        return -1;
+    }
+    return JM_NATIVE_OK;
+}
+
+static int fs_write_common(JmStateRef st, const JmValue *args, JmValue *out, const char *mode) {
+    char path[FS_MAX_PATH];
+    const char *s = NULL;
+    uint32_t n = 0;
+    if (fs_path(st, args[0], path, sizeof path, 0) != 0) {
+        return -1;
+    }
+    if (fs_content(st, args[1], &s, &n) != 0) {
+        return -1;
+    }
+    fs_mkdirs(path);
+    FILE *f = fopen(path, mode);
+    if (!f) {
+        *out = jm_value_bool(0);
+        return JM_NATIVE_OK;
+    }
+    size_t put = n ? fwrite(s, 1, n, f) : 0;
+    int ok = (fclose(f) == 0) && (put == n);
+    *out = jm_value_bool(ok);
+    return JM_NATIVE_OK;
+}
+
+static int n_fs_write(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    return fs_write_common(st, args, out, "wb");
+}
+
+static int n_fs_append(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    return fs_write_common(st, args, out, "ab");
+}
+
+static int n_fs_exists(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    char path[FS_MAX_PATH];
+    if (fs_path(st, args[0], path, sizeof path, 0) != 0) {
+        return -1;
+    }
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        fclose(f);
+        *out = jm_value_bool(1);
+        return JM_NATIVE_OK;
+    }
+    /* 也认目录：目录打不开文件，用 文件列表 的方式探测不可靠，这里按后缀约定不区分。 */
+    *out = jm_value_bool(0);
+    return JM_NATIVE_OK;
+}
+
+static int name_cmp(const void *a, const void *b) {
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static int n_fs_list(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    char path[FS_MAX_PATH];
+    if (fs_path(st, args[0], path, sizeof path, 1) != 0) {
+        return -1;
+    }
+    DIR *d = opendir(path);
+    if (!d) {
+        *out = jm_value_nil();
+        return JM_NATIVE_OK;
+    }
+    static char names[FS_MAX_NAMES][FS_NAME_LEN];
+    int count = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && count < FS_MAX_NAMES) {
+        if (e->d_name[0] == '.' &&
+            (e->d_name[1] == '\0' || (e->d_name[1] == '.' && e->d_name[2] == '\0'))) {
+            continue;
+        }
+        snprintf(names[count], FS_NAME_LEN, "%.*s", FS_NAME_LEN - 1, e->d_name);
+        count++;
+    }
+    closedir(d);
+    qsort(names, (size_t)count, FS_NAME_LEN, name_cmp);
+    static char text[FS_MAX_READ];
+    uint32_t len = 0;
+    for (int i = 0; i < count; i++) {
+        uint32_t k = (uint32_t)strlen(names[i]);
+        if (len + k + 1 >= sizeof text) {
+            break;
+        }
+        if (i) {
+            text[len++] = '\n';
+        }
+        memcpy(text + len, names[i], k);
+        len += k;
+    }
+    if (jm_value_make_text(st, text, len, out) != 0) {
+        (void)n_fail(st, JM_NE_NOMEM, "文本分配失败");
+        return -1;
+    }
+    return JM_NATIVE_OK;
+}
+
+static int n_fs_remove(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)nargs;
+    char path[FS_MAX_PATH];
+    if (fs_path(st, args[0], path, sizeof path, 0) != 0) {
+        return -1;
+    }
+    *out = jm_value_bool(remove(path) == 0);
+    return JM_NATIVE_OK;
+}
+
+static const JmNativeEntry HOST_FS_TABLE[] = {
+    ESP32C3_FS_TABLE_INIT
+};
+
 static const JmNativeEntry HOST_BOARD_TABLE[] = {
     F103_NATIVE_TABLE_INIT
 };
@@ -945,6 +1164,9 @@ int jm_host_native_register(void) {
         return -1;
     }
     if (jm_native_register(HOST_BUS_TABLE, (uint8_t)F103_BUS_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(HOST_FS_TABLE, (uint8_t)ESP32C3_FS_ENTRY_COUNT) != 0) {
         return -1;
     }
     return 0;
