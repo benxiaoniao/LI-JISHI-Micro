@@ -2,6 +2,20 @@
 #include "jm_native.h"
 #include "jm_debug.h"
 
+/* 计算跳转（GCC/Clang 的 label-as-value）：热指令各有独立入口，省掉 switch
+ * 的跳转表查找与共享出口。调试构建（宿主断点 / 调试钩子）仍走 switch，
+ * 保持逐指令钩子的语义；不支持的编译器也退回 switch。 */
+#ifndef JM_THREADED
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(JM_HOST_DEBUG) && !JM_DEBUG_HOOKS
+#define JM_THREADED 1
+#else
+#define JM_THREADED 0
+#endif
+#endif
+
+/* 热指令处理体的统一下一跳：回到循环顶部的派发点。 */
+#define VM_CONTINUE() goto L_dispatch
+
 JmState jm_state;
 
 #ifdef JM_HOST_DEBUG
@@ -195,7 +209,7 @@ JM_HOT static int load_const(JmState *st, uint8_t idx, JmValue *out) {
     case K_STR: {
         if (st->const_cache[idx] != JM_UNDEF) {
             *out = st->const_cache[idx];
-            jm_retain(*out);
+            jm_retain_fast(*out);
             return 0;
         }
         uint16_t len = rd16(e + 2);
@@ -208,14 +222,14 @@ JM_HOT static int load_const(JmState *st, uint8_t idx, JmValue *out) {
             return -1;
         }
         st->const_cache[idx] = v; /* 缓存持有一份 */
-        jm_retain(v);
+        jm_retain_fast(v);
         *out = v;
         return 0;
     }
     case K_DEC: {
         if (st->const_cache[idx] != JM_UNDEF) {
             *out = st->const_cache[idx];
-            jm_retain(*out);
+            jm_retain_fast(*out);
             return 0;
         }
         int32_t raw = (int32_t)rd32(e + 4);
@@ -227,7 +241,7 @@ JM_HOT static int load_const(JmState *st, uint8_t idx, JmValue *out) {
             return -1;
         }
         st->const_cache[idx] = v;
-        jm_retain(v);
+        jm_retain_fast(v);
         *out = v;
         return 0;
     }
@@ -700,16 +714,16 @@ JM_HOT int jm_binop(JmState *st, uint8_t sub, JmValue l, JmValue r, JmValue *out
             }
             JmValue lv = jm_heap_value(res);
             if (jm_list_reserve(st, res, la->len + lb->len)) {
-                jm_release(lv);
+                jm_release_fast(lv);
                 return -1;
             }
             for (uint32_t i = 0; i < la->len; i++) {
                 res->items[i] = la->items[i];
-                jm_retain(la->items[i]);
+                jm_retain_fast(la->items[i]);
             }
             for (uint32_t i = 0; i < lb->len; i++) {
                 res->items[la->len + i] = lb->items[i];
-                jm_retain(lb->items[i]);
+                jm_retain_fast(lb->items[i]);
             }
             res->len = la->len + lb->len;
             *out = lv;
@@ -850,7 +864,7 @@ JM_HOT int jm_getitem(JmState *st, JmValue obj, JmValue idx, JmValue *out) {
             return jm_fail(st, E_INDEX, "列表下标越界");
         }
         *out = l->items[i];
-        jm_retain(*out);
+        jm_retain_fast(*out);
         return 0;
     }
     if (o->type == JM_T_STR) {
@@ -882,7 +896,7 @@ JM_HOT int jm_getitem(JmState *st, JmValue obj, JmValue idx, JmValue *out) {
         uint32_t at;
         if (dict_find((JmDict *)o, idx, &at)) {
             *out = ((JmDict *)o)->entries[at].val;
-            jm_retain(*out);
+            jm_retain_fast(*out);
             return 0;
         }
         return jm_fail(st, E_INDEX, "字典里没有这个键");
@@ -926,7 +940,7 @@ JM_HOT int jm_setitem(JmState *st, JmValue obj, JmValue idx, JmValue val) {
         if (i < 0 || (uint32_t)i >= l->len) {
             return jm_fail(st, E_INDEX, "列表下标越界");
         }
-        jm_release(l->items[i]);
+        jm_release_fast(l->items[i]);
         l->items[i] = val;
         return 0;
     }
@@ -988,7 +1002,7 @@ JM_HOT int jm_iter_next(JmState *st, JmValue iter, int *done, JmValue *out) {
             return 0;
         }
         *out = l->items[it->idx++];
-        jm_retain(*out);
+        jm_retain_fast(*out);
         return 0;
     }
     case 1: {
@@ -1009,7 +1023,7 @@ JM_HOT int jm_iter_next(JmState *st, JmValue iter, int *done, JmValue *out) {
             return 0;
         }
         *out = d->entries[it->idx++].key;
-        jm_retain(*out);
+        jm_retain_fast(*out);
         return 0;
     }
     case 3: {
@@ -1033,7 +1047,7 @@ JM_HOT int jm_iter_next(JmState *st, JmValue iter, int *done, JmValue *out) {
             return 0;
         }
         *out = s->items[it->idx++];
-        jm_retain(*out);
+        jm_retain_fast(*out);
         return 0;
     }
     case 5: {
@@ -1170,7 +1184,7 @@ static int jm_green_push_frame(JmState *st, uint8_t idx, uint8_t argc,
         uint32_t capoff = cap_offset(st, idx);
         for (uint8_t k = 0; k < cl->ncap; k++, capoff += 2u) {
             JmValue cv = cl->caps[k];
-            jm_retain(cv);
+            jm_retain_fast(cv);
             st->stack[nf->base + st->base[capoff + 1]] = cv;
         }
     }
@@ -1180,12 +1194,14 @@ static int jm_green_push_frame(JmState *st, uint8_t idx, uint8_t argc,
 
 JM_HOT int jm_execute(JmState *st) {
     uint8_t cur_code = 0;
+#if defined(JM_HOST_DEBUG) || JM_DEBUG_HOOKS
     uint16_t cur_ip = 0;
+#endif
 
 #define VM_FAIL(code_, detail_)                                                    \
     do {                                                                           \
         st->err.code_idx = cur_code;                                               \
-        st->err.ip = cur_ip;                                                       \
+        st->err.ip = (uint16_t)(ip - 1); /* 指令起点附近，供调试段映射到行 */        \
         jm_fail(st, (code_), (detail_));                                           \
         goto fault;                                                                \
     } while (0)
@@ -1205,6 +1221,31 @@ JM_HOT int jm_execute(JmState *st) {
         (dst_) = st->stack[--st->sp];                                              \
     } while (0)
 
+    uint16_t ip = 0;
+
+#if JM_THREADED
+    /* 一次性建好 256 项派发表：操作码是 1 字节，用 256 项免掉每次越界判断，
+     * 热指令指向各自标签，其余（含非法值）统一进 L_slow。占 1 KB 静态 RAM。 */
+    static void *s_disp[256];
+    static int s_disp_ready;
+    if (!s_disp_ready) {
+        for (int i = 0; i < 256; i++) {
+            s_disp[i] = &&L_slow;
+        }
+        s_disp[OP_CONST] = &&L_const;
+        s_disp[OP_LOAD_LOCAL] = &&L_load_local;
+        s_disp[OP_STORE_LOCAL] = &&L_store_local;
+        s_disp[OP_LOAD_GLOBAL] = &&L_load_global;
+        s_disp[OP_STORE_GLOBAL] = &&L_store_global;
+        s_disp[OP_BINOP] = &&L_binop;
+        s_disp[OP_CMP] = &&L_cmp;
+        s_disp[OP_JUMP] = &&L_jump;
+        s_disp[OP_JUMP_IF_FALSE] = &&L_jump_if_false;
+        s_disp[OP_JUMP_IF_TRUE] = &&L_jump_if_true;
+        s_disp_ready = 1;
+    }
+#endif
+
     while (1) {
         int t = jm_green_pick(st);
         if (t < 0) {
@@ -1220,11 +1261,18 @@ JM_HOT int jm_execute(JmState *st) {
         const uint8_t *code = st->base + rd16(ce + 0);
         uint16_t clen = rd16(ce + 2);
         uint8_t cur_nlocals = ce[6];
-        uint16_t ip = f->ip;
+        ip = f->ip;
         int switched = 0;
 
     while (!switched) {
+L_dispatch:
+        /* 热指令直接跳回这里，必须自己补上原 while 的退出判断。 */
+        if (switched) {
+            goto L_frame_end;
+        }
+#if defined(JM_HOST_DEBUG) || JM_DEBUG_HOOKS
         cur_ip = ip;
+#endif
 #ifdef JM_HOST_DEBUG
         if (jm_host_break_active) {
             if (jm_host_break_hit(cur_code, cur_ip)) {
@@ -1256,7 +1304,23 @@ JM_HOT int jm_execute(JmState *st) {
             jm_instr_count++;
         }
 #endif
+#if JM_THREADED
+        goto *s_disp[op];
+L_slow:
+        op = code[ip - 1];
+#endif
         switch (op) {
+        /* 热指令：switch 里只留一行跳转，实现在本循环末尾的 L_* 标签。 */
+        case OP_CONST: goto L_const;
+        case OP_LOAD_LOCAL: goto L_load_local;
+        case OP_STORE_LOCAL: goto L_store_local;
+        case OP_LOAD_GLOBAL: goto L_load_global;
+        case OP_STORE_GLOBAL: goto L_store_global;
+        case OP_BINOP: goto L_binop;
+        case OP_CMP: goto L_cmp;
+        case OP_JUMP: goto L_jump;
+        case OP_JUMP_IF_FALSE: goto L_jump_if_false;
+        case OP_JUMP_IF_TRUE: goto L_jump_if_true;
         case OP_HALT:
             st->tasks[st->current].sp = (uint16_t)st->sp;
             st->tasks[st->current].state = JM_TASK_DEAD;
@@ -1266,67 +1330,10 @@ JM_HOT int jm_execute(JmState *st) {
             switched = 1;
             break;
 
-        case OP_CONST: {
-            uint8_t a = code[ip++];
-            JmValue v;
-            if (load_const(st, a, &v)) {
-                goto fault;
-            }
-            PUSH_V(v);
-            break;
-        }
-        case OP_LOAD_LOCAL: {
-            uint8_t a = code[ip++];
-            if (a >= cur_nlocals) {
-                VM_FAIL(E_LOCAL, "局部槽越界");
-            }
-            JmValue v = st->stack[f->base + a];
-            if (v == JM_UNDEF) {
-                VM_FAIL(E_LOCAL, "读取未初始化的局部变量");
-            }
-            jm_retain(v);
-            PUSH_V(v);
-            break;
-        }
-        case OP_STORE_LOCAL: {
-            uint8_t a = code[ip++];
-            if (a >= cur_nlocals) {
-                VM_FAIL(E_LOCAL, "局部槽越界");
-            }
-            JmValue v;
-            POP_V(v);
-            jm_release(st->stack[f->base + a]);
-            st->stack[f->base + a] = v;
-            break;
-        }
-        case OP_LOAD_GLOBAL: {
-            uint8_t a = code[ip++];
-            if (a >= st->nnames) {
-                VM_FAIL(E_NAMES, "名字下标越界");
-            }
-            JmValue v = st->globals[a];
-            if (v == JM_UNDEF) {
-                VM_FAIL(E_NAME, name_at(st, a));
-            }
-            jm_retain(v);
-            PUSH_V(v);
-            break;
-        }
-        case OP_STORE_GLOBAL: {
-            uint8_t a = code[ip++];
-            if (a >= st->nnames) {
-                VM_FAIL(E_NAMES, "名字下标越界");
-            }
-            JmValue v;
-            POP_V(v);
-            jm_release(st->globals[a]);
-            st->globals[a] = v;
-            break;
-        }
         case OP_POP: {
             JmValue v;
             POP_V(v);
-            jm_release(v);
+            jm_release_fast(v);
             break;
         }
         case OP_DUP: {
@@ -1334,7 +1341,7 @@ JM_HOT int jm_execute(JmState *st) {
                 VM_FAIL(E_UNDERFLOW, "值栈下溢");
             }
             JmValue v = st->stack[st->sp - 1];
-            jm_retain(v);
+            jm_retain_fast(v);
             PUSH_V(v);
             break;
         }
@@ -1347,61 +1354,12 @@ JM_HOT int jm_execute(JmState *st) {
             st->stack[st->sp - 2] = t;
             break;
         }
-        case OP_BINOP: {
-            uint8_t sub = code[ip++];
-            /* 整数四则的快速路径：常见循环/递归里全是 整数+整数，
-             * 直接在这里算，省掉 jm_binop 调用与两次 jm_release。 */
-            if (st->sp >= 2) {
-                JmValue r = st->stack[st->sp - 1];
-                JmValue l = st->stack[st->sp - 2];
-                if (JM_TAG(l) == JM_TAG_INT && JM_TAG(r) == JM_TAG_INT) {
-                    int64_t a = jm_int(l);
-                    int64_t b = jm_int(r);
-                    int64_t res = 0;
-                    int handled = 1;
-                    switch (sub) {
-                    case BIN_ADD:
-                        res = a + b;
-                        break;
-                    case BIN_SUB:
-                        res = a - b;
-                        break;
-                    case BIN_MUL:
-                        res = a * b;
-                        break;
-                    default:
-                        handled = 0;
-                        break;
-                    }
-                    if (handled) {
-                        if (!int_range_ok(res)) {
-                            VM_FAIL(E_OVERFLOW, "整数溢出");
-                        }
-                        st->sp -= 2;
-                        PUSH_V(jm_v_int((int32_t)res));
-                        break;
-                    }
-                }
-            }
-            JmValue r, l, out;
-            POP_V(r);
-            POP_V(l);
-            if (jm_binop(st, sub, l, r, &out)) {
-                jm_release(l);
-                jm_release(r);
-                goto fault;
-            }
-            jm_release(l);
-            jm_release(r);
-            PUSH_V(out);
-            break;
-        }
         case OP_NEG: {
             JmValue v;
             POP_V(v);
             if (jm_is_dec(v)) {
                 int64_t n = -(int64_t)jm_dec_raw(v);
-                jm_release(v);
+                jm_release_fast(v);
                 if (!dec_raw_ok(n)) {
                     VM_FAIL(E_OVERFLOW, "小数溢出");
                 }
@@ -1413,11 +1371,11 @@ JM_HOT int jm_execute(JmState *st) {
                 break;
             }
             if (JM_TAG(v) != JM_TAG_INT) {
-                jm_release(v);
+                jm_release_fast(v);
                 VM_FAIL(E_TYPE, "只有整数或小数能取负");
             }
             int64_t n = -(int64_t)jm_int(v);
-            jm_release(v);
+            jm_release_fast(v);
             if (!int_range_ok(n)) {
                 VM_FAIL(E_OVERFLOW, "整数溢出");
             }
@@ -1428,90 +1386,8 @@ JM_HOT int jm_execute(JmState *st) {
             JmValue v;
             POP_V(v);
             int t = jm_truthy(v);
-            jm_release(v);
+            jm_release_fast(v);
             PUSH_V(jm_v_bool(!t));
-            break;
-        }
-        case OP_CMP: {
-            uint8_t sub = code[ip++];
-            /* 整数比较走快速路径：循环条件与递归出口主要用它。 */
-            if (st->sp >= 2) {
-                JmValue r = st->stack[st->sp - 1];
-                JmValue l = st->stack[st->sp - 2];
-                if (JM_TAG(l) == JM_TAG_INT && JM_TAG(r) == JM_TAG_INT) {
-                    int32_t a = jm_int(l);
-                    int32_t b = jm_int(r);
-                    int handled = 1;
-                    int t = 0;
-                    switch (sub) {
-                    case CMP_EQ:
-                        t = a == b;
-                        break;
-                    case CMP_NE:
-                        t = a != b;
-                        break;
-                    case CMP_LT:
-                        t = a < b;
-                        break;
-                    case CMP_GT:
-                        t = a > b;
-                        break;
-                    case CMP_LE:
-                        t = a <= b;
-                        break;
-                    case CMP_GE:
-                        t = a >= b;
-                        break;
-                    default:
-                        handled = 0;
-                        break;
-                    }
-                    if (handled) {
-                        st->sp -= 2;
-                        PUSH_V(t ? JM_TRUE : JM_FALSE);
-                        break;
-                    }
-                }
-            }
-            JmValue r, l, out;
-            POP_V(r);
-            POP_V(l);
-            if (jm_compare(st, sub, l, r, &out)) {
-                jm_release(l);
-                jm_release(r);
-                goto fault;
-            }
-            jm_release(l);
-            jm_release(r);
-            PUSH_V(out);
-            break;
-        }
-        case OP_JUMP: {
-            ip = rd16(code + ip);
-            break;
-        }
-        case OP_JUMP_IF_FALSE: {
-            uint16_t tgt = rd16(code + ip);
-            ip += 2;
-            JmValue v;
-            POP_V(v);
-            int t = jm_truthy(v);
-            jm_release(v);
-            if (!t) {
-                ip = tgt;
-            }
-            break;
-        }
-        case OP_JUMP_IF_TRUE: {
-            uint16_t tgt = rd16(code + ip);
-            ip += 2;
-            JmValue v;
-            POP_V(v);
-            int t = jm_truthy(v);
-            jm_release(v);
-            if (t) {
-                ip = tgt;
-            }
             break;
         }
         case OP_JUMP_IF_FALSE_OR_POP: {
@@ -1525,7 +1401,7 @@ JM_HOT int jm_execute(JmState *st) {
             } else {
                 JmValue v;
                 POP_V(v);
-                jm_release(v);
+                jm_release_fast(v);
             }
             break;
         }
@@ -1540,7 +1416,7 @@ JM_HOT int jm_execute(JmState *st) {
             } else {
                 JmValue v;
                 POP_V(v);
-                jm_release(v);
+                jm_release_fast(v);
             }
             break;
         }
@@ -1557,11 +1433,11 @@ JM_HOT int jm_execute(JmState *st) {
                     goto fault;
                 }
                 for (uint8_t i = 0; i < argc; i++) {
-                    jm_release(st->stack[st->sp - argc + i]);
+                    jm_release_fast(st->stack[st->sp - argc + i]);
                 }
                 st->sp -= argc;
                 st->sp -= 1; /* 弹出被调用值 */
-                jm_release(callee);
+                jm_release_fast(callee);
                 PUSH_V(out);
                 break;
             }
@@ -1606,7 +1482,7 @@ JM_HOT int jm_execute(JmState *st) {
                 st->tp--;
             }
             if (st->fp == 0) {
-                jm_release(ret);
+                jm_release_fast(ret);
                 JmGreenTask *g = &st->tasks[st->current];
                 if (st->current == 0) {
                     g->sp = (uint16_t)st->sp;
@@ -1616,23 +1492,23 @@ JM_HOT int jm_execute(JmState *st) {
                 /* 子任务退出：释放整片值栈与任务体，切走；槽位不复用。 */
                 while (st->sp > 0) {
                     st->sp--;
-                    jm_release(st->stack[st->sp]);
+                    jm_release_fast(st->stack[st->sp]);
                 }
                 st->tp = 0;
                 g->sp = 0;
                 g->fp = 0;
                 g->tp = 0;
                 g->state = JM_TASK_DEAD;
-                jm_release(g->body);
+                jm_release_fast(g->body);
                 g->body = JM_UNDEF;
                 switched = 1;
                 break;
             }
             for (uint16_t i = 0; i < cur_nlocals; i++) {
-                jm_release(st->stack[f->base + i]);
+                jm_release_fast(st->stack[f->base + i]);
             }
             uint16_t pos = (uint16_t)(f->base - 1);
-            jm_release(st->stack[pos]);
+            jm_release_fast(st->stack[pos]);
             st->stack[pos] = ret;
             st->sp = f->base;
             st->fp--;
@@ -1652,7 +1528,7 @@ JM_HOT int jm_execute(JmState *st) {
                 st->tp--;
             }
             if (st->fp == 0) {
-                jm_release(ret);
+                jm_release_fast(ret);
                 JmGreenTask *g = &st->tasks[st->current];
                 if (st->current == 0) {
                     g->sp = (uint16_t)st->sp;
@@ -1661,23 +1537,23 @@ JM_HOT int jm_execute(JmState *st) {
                 }
                 while (st->sp > 0) {
                     st->sp--;
-                    jm_release(st->stack[st->sp]);
+                    jm_release_fast(st->stack[st->sp]);
                 }
                 st->tp = 0;
                 g->sp = 0;
                 g->fp = 0;
                 g->tp = 0;
                 g->state = JM_TASK_DEAD;
-                jm_release(g->body);
+                jm_release_fast(g->body);
                 g->body = JM_UNDEF;
                 switched = 1;
                 break;
             }
             for (uint16_t i = 1; i < cur_nlocals; i++) {
-                jm_release(st->stack[f->base + i]);
+                jm_release_fast(st->stack[f->base + i]);
             }
             uint16_t slot0 = f->base;
-            jm_release(st->stack[slot0]);
+            jm_release_fast(st->stack[slot0]);
             st->stack[slot0] = ret;
             st->sp = (int)slot0 + 1;
             st->fp--;
@@ -1711,22 +1587,22 @@ JM_HOT int jm_execute(JmState *st) {
             JmValue rcv;
             POP_V(rcv);
             if (JM_TAG(rcv) != JM_TAG_HEAP || jm_obj(rcv)->type != JM_T_INSTANCE) {
-                jm_release(rcv);
+                jm_release_fast(rcv);
                 VM_FAIL(E_NOT_INSTANCE, "只能对实例取字段");
             }
             JmInstance *in = (JmInstance *)jm_obj(rcv);
             if (in->class_idx >= st->nclasses) {
-                jm_release(rcv);
+                jm_release_fast(rcv);
                 VM_FAIL(E_FIELD, "实例的类下标越界");
             }
             int fi = class_field_slot(st, in->class_idx, ni);
             if (fi < 0) {
-                jm_release(rcv);
+                jm_release_fast(rcv);
                 VM_FAIL(E_FIELD, "实例没有这个字段");
             }
             JmValue fv = in->fields[fi];
-            jm_retain(fv);
-            jm_release(rcv);
+            jm_retain_fast(fv);
+            jm_release_fast(rcv);
             PUSH_V(fv);
             break;
         }
@@ -1739,25 +1615,25 @@ JM_HOT int jm_execute(JmState *st) {
             POP_V(val);
             POP_V(rcv);
             if (JM_TAG(rcv) != JM_TAG_HEAP || jm_obj(rcv)->type != JM_T_INSTANCE) {
-                jm_release(val);
-                jm_release(rcv);
+                jm_release_fast(val);
+                jm_release_fast(rcv);
                 VM_FAIL(E_NOT_INSTANCE, "只能对实例写字段");
             }
             JmInstance *in = (JmInstance *)jm_obj(rcv);
             if (in->class_idx >= st->nclasses) {
-                jm_release(val);
-                jm_release(rcv);
+                jm_release_fast(val);
+                jm_release_fast(rcv);
                 VM_FAIL(E_FIELD, "实例的类下标越界");
             }
             int fi = class_field_slot(st, in->class_idx, ni);
             if (fi < 0) {
-                jm_release(val);
-                jm_release(rcv);
+                jm_release_fast(val);
+                jm_release_fast(rcv);
                 VM_FAIL(E_FIELD, "实例没有这个字段");
             }
-            jm_release(in->fields[fi]);
+            jm_release_fast(in->fields[fi]);
             in->fields[fi] = val;
-            jm_release(rcv);
+            jm_release_fast(rcv);
             break;
         }
         case OP_CALL_METHOD: {
@@ -1904,7 +1780,7 @@ JM_HOT int jm_execute(JmState *st) {
             }
             JmList *l = (JmList *)jm_obj(lv);
             if (jm_list_reserve(st, l, n)) {
-                jm_release(lv);
+                jm_release_fast(lv);
                 goto fault;
             }
             for (uint8_t i = 0; i < n; i++) {
@@ -1926,7 +1802,7 @@ JM_HOT int jm_execute(JmState *st) {
                 JmValue k = st->stack[st->sp - 2 * n + 2 * i];
                 JmValue v = st->stack[st->sp - 2 * n + 2 * i + 1];
                 if (jm_dict_set(st, d, k, v)) {
-                    jm_release(dv);
+                    jm_release_fast(dv);
                     goto fault;
                 }
             }
@@ -1939,8 +1815,8 @@ JM_HOT int jm_execute(JmState *st) {
             POP_V(idx);
             POP_V(obj);
             int rc = jm_getitem(st, obj, idx, &out);
-            jm_release(obj);
-            jm_release(idx);
+            jm_release_fast(obj);
+            jm_release_fast(idx);
             if (rc) {
                 goto fault;
             }
@@ -1956,16 +1832,16 @@ JM_HOT int jm_execute(JmState *st) {
                调用结束后再释放弹栈的那份。列表下标是整数，没有引用计数。 */
             int dict_key = (JM_TAG(obj) == JM_TAG_HEAP) && (jm_obj(obj)->type == JM_T_DICT);
             if (dict_key) {
-                jm_retain(idx);
+                jm_retain_fast(idx);
             }
             int rc = jm_setitem(st, obj, idx, val);
-            jm_release(obj);
-            jm_release(idx);
+            jm_release_fast(obj);
+            jm_release_fast(idx);
             if (rc) {
                 if (dict_key) {
-                    jm_release(idx);
+                    jm_release_fast(idx);
                 }
-                jm_release(val);
+                jm_release_fast(val);
                 goto fault;
             }
             break;
@@ -1974,7 +1850,7 @@ JM_HOT int jm_execute(JmState *st) {
             JmValue obj, itv;
             POP_V(obj);
             int rc = jm_iter_new(st, obj, &itv);
-            jm_release(obj);
+            jm_release_fast(obj);
             if (rc) {
                 goto fault;
             }
@@ -1995,7 +1871,7 @@ JM_HOT int jm_execute(JmState *st) {
             }
             if (done) {
                 st->sp--;
-                jm_release(itv);
+                jm_release_fast(itv);
                 ip = tgt;
             } else {
                 PUSH_V(elem);
@@ -2029,16 +1905,16 @@ JM_HOT int jm_execute(JmState *st) {
             for (uint8_t k = 0; k < ncap; k++, capoff += 2u) {
                 uint8_t pslot = st->base[capoff];
                 if (pslot >= cur_nlocals) {
-                    jm_release(jm_heap_value(cl));
+                    jm_release_fast(jm_heap_value(cl));
                     VM_FAIL(E_CODE, "捕获的父槽越界");
                 }
                 JmValue v = st->stack[f->base + pslot];
                 if (v == JM_UNDEF) {
-                    jm_release(jm_heap_value(cl));
+                    jm_release_fast(jm_heap_value(cl));
                     VM_FAIL(E_LOCAL, "捕获了尚未初始化的局部变量");
                 }
                 cl->caps[k] = v;
-                jm_retain(v);
+                jm_retain_fast(v);
             }
             PUSH_V(jm_heap_value(cl));
             break;
@@ -2087,7 +1963,7 @@ JM_HOT int jm_execute(JmState *st) {
                     st->uncaught[tb.len++] = (char)0xA6;
                 }
                 st->uncaught[tb.len] = 0;
-                jm_release(v);
+                jm_release_fast(v);
                 VM_FAIL(E_UNCAUGHT, st->uncaught);
             }
             JmTry rec = st->tries[--st->tp];
@@ -2097,7 +1973,7 @@ JM_HOT int jm_execute(JmState *st) {
             st->fp = (int)rec.frame_idx;
             while (st->sp > (int)rec.sp) {
                 st->sp--;
-                jm_release(st->stack[st->sp]);
+                jm_release_fast(st->stack[st->sp]);
             }
             PUSH_V(v);
             f = &st->frames[st->fp];
@@ -2173,17 +2049,17 @@ JM_HOT int jm_execute(JmState *st) {
                         VM_FAIL(E_CODE, "闭包捕获槽越界");
                     }
                     JmValue cv = cl->caps[k];
-                    jm_retain(cv);
+                    jm_retain_fast(cv);
                     g->stack[cslot] = cv;
                 }
             }
             g->body = body;
-            jm_retain(body);
+            jm_retain_fast(body);
             if ((uint8_t)(slot + 1u) > st->ntask) {
                 st->ntask = (uint8_t)(slot + 1u);
             }
             st->sp--;        /* 弹出任务体 */
-            jm_release(body);/* 父任务让出这份引用 */
+            jm_release_fast(body);/* 父任务让出这份引用 */
             PUSH_V(jm_v_int((int32_t)slot));
             break;
         }
@@ -2205,7 +2081,7 @@ JM_HOT int jm_execute(JmState *st) {
             JmGreenTask *victim = &st->tasks[h];
             while (victim->sp > 0) {
                 victim->sp--;
-                jm_release(victim->stack[victim->sp]);
+                jm_release_fast(victim->stack[victim->sp]);
             }
             victim->fp = 0;
             victim->tp = 0;
@@ -2214,7 +2090,7 @@ JM_HOT int jm_execute(JmState *st) {
             victim->wait_kind = 0;
             victim->wait_native = 0;
             victim->state = JM_TASK_DEAD;
-            jm_release(victim->body);
+            jm_release_fast(victim->body);
             victim->body = JM_UNDEF;
             /* 槽位不复用：与子任务自然退出保持同一口径，ntask 不回退。 */
             PUSH_V(jm_v_bool(1));
@@ -2247,6 +2123,7 @@ JM_HOT int jm_execute(JmState *st) {
             break;
         }
         case OP_TASK_WAIT: {
+            uint16_t wait_ip = (uint16_t)(ip - 1); /* 本指令起点：超时醒来后重试 */
             uint8_t kind = code[ip++];
             if (kind > 2) {
                 VM_FAIL(E_TASK_STATE, "未知的等待种类");
@@ -2289,7 +2166,7 @@ JM_HOT int jm_execute(JmState *st) {
             if (!timed_out ||
                 (int32_t)(jm_port_millis() - g->deadline_tick) >= 0) {
                 for (uint8_t i = 0; i < nargs; i++) {
-                    jm_release(st->stack[st->sp - nargs + i]);
+                    jm_release_fast(st->stack[st->sp - nargs + i]);
                 }
                 st->sp -= nargs;
                 g->wait_kind = 0;
@@ -2298,7 +2175,7 @@ JM_HOT int jm_execute(JmState *st) {
             }
             g->wake_tick = jm_port_millis() + 1u;
             g->state = JM_TASK_SLEEPING;
-            ip = cur_ip; /* 回退到本条指令起点，醒来重探 */
+            ip = wait_ip; /* 回退到本条指令起点，醒来重探 */
             switched = 1;
             break;
         }
@@ -2307,7 +2184,200 @@ JM_HOT int jm_execute(JmState *st) {
         default:
             VM_FAIL(E_OPCODE, "未知指令");
         }
+        /* 冷指令（走完 switch）继续下一条。 */
+        goto L_dispatch;
+
+    /* ---------------- 热指令处理体（计算跳转目标） ---------------- */
+
+    L_const: {
+        uint8_t a = code[ip++];
+        JmValue v;
+        if (load_const(st, a, &v)) {
+            goto fault;
+        }
+        PUSH_V(v);
+        VM_CONTINUE();
     }
+    L_load_local: {
+        uint8_t a = code[ip++];
+        if (a >= cur_nlocals) {
+            VM_FAIL(E_LOCAL, "局部槽越界");
+        }
+        JmValue v = st->stack[f->base + a];
+        if (v == JM_UNDEF) {
+            VM_FAIL(E_LOCAL, "读取未初始化的局部变量");
+        }
+        jm_retain_fast(v);
+        PUSH_V(v);
+        VM_CONTINUE();
+    }
+    L_store_local: {
+        uint8_t a = code[ip++];
+        if (a >= cur_nlocals) {
+            VM_FAIL(E_LOCAL, "局部槽越界");
+        }
+        JmValue v;
+        POP_V(v);
+        jm_release_fast(st->stack[f->base + a]);
+        st->stack[f->base + a] = v;
+        VM_CONTINUE();
+    }
+    L_load_global: {
+        uint8_t a = code[ip++];
+        if (a >= st->nnames) {
+            VM_FAIL(E_NAMES, "名字下标越界");
+        }
+        JmValue v = st->globals[a];
+        if (v == JM_UNDEF) {
+            VM_FAIL(E_NAME, name_at(st, a));
+        }
+        jm_retain_fast(v);
+        PUSH_V(v);
+        VM_CONTINUE();
+    }
+    L_store_global: {
+        uint8_t a = code[ip++];
+        if (a >= st->nnames) {
+            VM_FAIL(E_NAMES, "名字下标越界");
+        }
+        JmValue v;
+        POP_V(v);
+        jm_release_fast(st->globals[a]);
+        st->globals[a] = v;
+        VM_CONTINUE();
+    }
+    L_binop: {
+        uint8_t sub = code[ip++];
+        /* 整数四则的快速路径：常见循环/递归里全是 整数+整数。 */
+        if (st->sp >= 2) {
+            JmValue r = st->stack[st->sp - 1];
+            JmValue l = st->stack[st->sp - 2];
+            if (JM_TAG(l) == JM_TAG_INT && JM_TAG(r) == JM_TAG_INT) {
+                int64_t a = jm_int(l);
+                int64_t b = jm_int(r);
+                int64_t res = 0;
+                int handled = 1;
+                switch (sub) {
+                case BIN_ADD:
+                    res = a + b;
+                    break;
+                case BIN_SUB:
+                    res = a - b;
+                    break;
+                case BIN_MUL:
+                    res = a * b;
+                    break;
+                default:
+                    handled = 0;
+                    break;
+                }
+                if (handled) {
+                    if (!int_range_ok(res)) {
+                        VM_FAIL(E_OVERFLOW, "整数溢出");
+                    }
+                    st->sp -= 2;
+                    PUSH_V(jm_v_int((int32_t)res));
+                    VM_CONTINUE();
+                }
+            }
+        }
+        JmValue r, l, out;
+        POP_V(r);
+        POP_V(l);
+        if (jm_binop(st, sub, l, r, &out)) {
+            jm_release_fast(l);
+            jm_release_fast(r);
+            goto fault;
+        }
+        jm_release_fast(l);
+        jm_release_fast(r);
+        PUSH_V(out);
+        VM_CONTINUE();
+    }
+    L_cmp: {
+        uint8_t sub = code[ip++];
+        /* 整数比较走快速路径：循环条件与递归出口主要用它。 */
+        if (st->sp >= 2) {
+            JmValue r = st->stack[st->sp - 1];
+            JmValue l = st->stack[st->sp - 2];
+            if (JM_TAG(l) == JM_TAG_INT && JM_TAG(r) == JM_TAG_INT) {
+                int32_t a = jm_int(l);
+                int32_t b = jm_int(r);
+                int handled = 1;
+                int t = 0;
+                switch (sub) {
+                case CMP_EQ:
+                    t = a == b;
+                    break;
+                case CMP_NE:
+                    t = a != b;
+                    break;
+                case CMP_LT:
+                    t = a < b;
+                    break;
+                case CMP_GT:
+                    t = a > b;
+                    break;
+                case CMP_LE:
+                    t = a <= b;
+                    break;
+                case CMP_GE:
+                    t = a >= b;
+                    break;
+                default:
+                    handled = 0;
+                    break;
+                }
+                if (handled) {
+                    st->sp -= 2;
+                    PUSH_V(t ? JM_TRUE : JM_FALSE);
+                    VM_CONTINUE();
+                }
+            }
+        }
+        JmValue r, l, out;
+        POP_V(r);
+        POP_V(l);
+        if (jm_compare(st, sub, l, r, &out)) {
+            jm_release_fast(l);
+            jm_release_fast(r);
+            goto fault;
+        }
+        jm_release_fast(l);
+        jm_release_fast(r);
+        PUSH_V(out);
+        VM_CONTINUE();
+    }
+    L_jump: {
+        ip = rd16(code + ip);
+        VM_CONTINUE();
+    }
+    L_jump_if_false: {
+        uint16_t tgt = rd16(code + ip);
+        ip += 2;
+        JmValue v;
+        POP_V(v);
+        int t = jm_truthy(v);
+        jm_release_fast(v);
+        if (!t) {
+            ip = tgt;
+        }
+        VM_CONTINUE();
+    }
+    L_jump_if_true: {
+        uint16_t tgt = rd16(code + ip);
+        ip += 2;
+        JmValue v;
+        POP_V(v);
+        int t = jm_truthy(v);
+        jm_release_fast(v);
+        if (t) {
+            ip = tgt;
+        }
+        VM_CONTINUE();
+    }
+    }
+L_frame_end:
         f->ip = ip;
         jm_green_swap_out(st);
     }
@@ -2318,9 +2388,9 @@ done:
         JmGreenTask *g = &st->tasks[t];
         while (g->sp > 0) {
             g->sp--;
-            jm_release(g->stack[g->sp]);
+            jm_release_fast(g->stack[g->sp]);
         }
-        jm_release(g->body);
+        jm_release_fast(g->body);
         g->body = JM_UNDEF;
     }
     st->sp = 0;
@@ -2329,7 +2399,12 @@ done:
 
 fault:
     st->err.code_idx = cur_code;
+#if defined(JM_HOST_DEBUG) || JM_DEBUG_HOOKS
     st->err.ip = cur_ip;
+#else
+    /* 热路径不再逐指令记录 cur_ip；这里用当前 ip 近似指令起点（同一行）。 */
+    st->err.ip = (uint16_t)(ip - 1);
+#endif
     return -1;
 
 #undef VM_FAIL

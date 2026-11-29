@@ -129,6 +129,7 @@ try {
         -Wall -Wextra -ffreestanding -fno-common `
         -fdata-sections -ffunction-sections `
         -DJM_HEAP_SIZE=6144 `
+        -DJM_THREADED=0 `
         @Define `
         @extraDefs `
         -I "runtime/include" -I "runtime/src" -I $boardDir -I $commonDir `

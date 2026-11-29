@@ -175,6 +175,27 @@ static inline void *jm_obj_ptr(JmValue v) {
     return (void *)(jm_heap + JM_PAYLOAD(v));
 }
 static inline JmObj *jm_obj(JmValue v) { return (JmObj *)jm_obj_ptr(v); }
+
+void jm_release(JmValue v);
+
+/* 解释器热路径的内联版引用计数：只走「整数/非堆」与「rc > 1」两个常见分支，
+ * 归零释放与防御分支仍交回 jm_heap.c 的 jm_retain/jm_release，语义完全一致。 */
+static inline void jm_retain_fast(JmValue v) {
+    if (JM_TAG(v) == JM_TAG_HEAP) {
+        jm_obj(v)->rc++;
+    }
+}
+static inline void jm_release_fast(JmValue v) {
+    if (JM_TAG(v) != JM_TAG_HEAP) {
+        return;
+    }
+    JmObj *o = jm_obj(v);
+    if (o->rc > 1) {
+        o->rc--;
+        return;
+    }
+    jm_release(v);
+}
 static inline JmValue jm_heap_value(const void *p) {
     return jm_v_heap((uint32_t)((const uint8_t *)p - jm_heap));
 }
