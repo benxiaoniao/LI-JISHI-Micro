@@ -196,6 +196,12 @@ jobs:
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
           ./tools/test-packages.ps1
 
+      - name: 堆 / 环泄漏数据（LI064 复现）
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          ./tools/bench-heap.ps1
+
   site:
     name: 静态包站（micc site）
     runs-on: windows-latest

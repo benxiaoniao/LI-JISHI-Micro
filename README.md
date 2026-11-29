@@ -464,6 +464,7 @@ docs/                      路径图、字节码规格、原生函数表、调�
 | [tools/pack-arduino.ps1](tools/pack-arduino.ps1) | 生成 STM32duino 库目录与 zip（`-Example 名字` 换内嵌程序，`-NoZip` 只出目录） |
 | [tools/index-site.ps1](tools/index-site.ps1) | 静态包站的薄封装，转发到 `micc site`（`-Index` / `-Out` / `-Pubkey`） |
 | [tools/test-site.ps1](tools/test-site.ps1) | 包站回归（现场 publish 三条目 → 索引页/包页/文档链接/静态搜索/无外链/不复制包内容，11/11） |
+| [tools/bench-heap.ps1](tools/bench-heap.ps1) | 堆/环泄漏数据（编译 `tests/bench/heap_probe.c`，跑 `tests/bench/heap/*.jsh`，打印 `HEAP total/used_after`） |
 | [tools/size-report.ps1](tools/size-report.ps1) | 固件 Flash/RAM 体积报告与基线对比（`-Board f103\|esp32c3`，`-Label` 命名，`-WriteBaseline` 更新本板基线） |
 | [tools/toolchains.ps1](tools/toolchains.ps1) | 工具链定位与版本自检 |
 | [tools/fetch-toolchain.ps1](tools/fetch-toolchain.ps1) | 按锁文件下载并校验 ARM 工具链 |
@@ -513,6 +514,10 @@ ADC 满量程（PA0 接 3V3 读 4095 / 3300 mV，末位 4094 属正常抖动）�
   [examples/跨任务异常.jsh](examples/跨任务异常.jsh)。
 - 闭包是引用计数的堆对象；闭包与列表/字典互相引用成环时不会回收（没有 GC），
   反复创建会耗尽堆并报 `E017`。详见语言卡与 [examples/闭包.jsh](examples/闭包.jsh)。
+  环泄漏的量化与「要不要做 GC」的结论见 [docs/内存管理评估.md](docs/内存管理评估.md)：
+  实例 1 字段 20 B、闭包 1 捕获 20 B、环泄漏 **40 B/轮**（12 KB 堆约 307 轮耗尽），
+  不成环 10 万轮零增长；**结论是不实施通用 GC**，触发条件与将来优先方案写在报告 §4。
+  数据复现：`tools\bench-heap.ps1`（宿主）+ `tests/bench/heap/*.jsh`。
 - `遍历` 除了内建容器，也认**自定义迭代协议**：类里写 `函数 迭代()` 返回迭代器，
   迭代器写 `函数 下一个()`，每轮返回 `[真, 值]`、结束返回 `[假]`。类型看得出是实例时只发两次方法调用，
   看不出（形参等）时运行期用内建 `是实例()` 分流，内建容器仍走 `GET_ITER`/`FOR_ITER` 快速路径。
