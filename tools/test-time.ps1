@@ -57,7 +57,7 @@ try {
 西五默认: 2025-12-31 19:00:00
 时间戳范围: 真 真
 '@
-    Check "时间：纪元/时区/默认偏移" (Run $main "main") ($want.TrimEnd())
+    Check "时间：纪元/时区/默认偏移" (Run $main "main") (($want.TrimEnd()) -replace "`r`n", "`n")
 
     $badTz = @'
 导入 时间
