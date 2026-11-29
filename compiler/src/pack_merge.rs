@@ -671,6 +671,13 @@ impl<'a> Renamer<'a> {
                         }),
                         args,
                     );
+                    // 实参里可能还有跨包调用（`甲.加一(甲.加一(1))`），这里必须继续递归改写，
+                    // 否则内层会留下裸包名，运行期报 E004「名字未定义：甲」。
+                    if let ExprKind::Call(_, args) = &mut e.kind {
+                        for a in args {
+                            self.expr(a)?;
+                        }
+                    }
                     return Ok(());
                 }
             }

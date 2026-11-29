@@ -19,6 +19,10 @@ struct Opts {
 
 struct Case {
     path: PathBuf,
+    /// 源码文件：普通用例就是 `.jsh` 自己；包用例是包目录里的入口文件。
+    source: PathBuf,
+    /// 包用例（目录里有 `砾包.toml`）用 `micc pack` 编译，才能带依赖（例如 `标准库/断言`）。
+    is_package: bool,
     name: String,
     expected_output: Option<String>,
     expected_error: Option<String>,
@@ -97,7 +101,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "用例目录不存在：{}（用 --目录 指定，默认 tests/cases）",
             dir.display()
         ))
-        .with_hint("每个 .jsh 就是一个用例；顶部用 # @期望输出: ... / # @期望错误: E027 / # @超时: 3000 声明期望"));
+        .with_hint("每个 .jsh 就是一个用例，带 砾包.toml 的目录整体算一个包用例；顶部用 # @期望输出: ... / # @期望错误: E027 / # @超时: 3000 声明期望"));
     }
     if !jmrun.is_file() {
         return Err(e125(format!(
@@ -125,7 +129,12 @@ fn default_jmrun() -> PathBuf {
 fn run(args: &[String]) -> Result<usize> {
     let opts = parse_opts(args)?;
     let mut files = Vec::new();
-    collect_cases(&opts.dir, &mut files)?;
+    // `--目录` 本身就是一个包时，整目录算一个用例（例如 `micc test --目录 tests/cases/断言相等`）。
+    if opts.dir.join("砾包.toml").is_file() {
+        files.push(opts.dir.clone());
+    } else {
+        collect_cases(&opts.dir, &mut files)?;
+    }
     files.sort();
 
     let micc = std::env::current_exe().map_err(|e| e125(format!("取当前 micc 路径失败：{}", e)))?;
@@ -159,7 +168,7 @@ fn run(args: &[String]) -> Result<usize> {
                 passed += 1;
             }
             Outcome::Fail(detail) => {
-                println!("[不通过] {}", case.name);
+                println!("[不通过] {}（{}）", case.name, display(&opts.dir, &case.path));
                 if !detail.is_empty() {
                     println!("{}", detail);
                 }
@@ -192,13 +201,23 @@ fn run(args: &[String]) -> Result<usize> {
 
 impl Case {
     fn load(path: &Path) -> Result<Case> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| e125(format!("读不了 {}：{}", path.display(), e)))?;
+        let (source, is_package, default_name) = if path.is_dir() {
+            let manifest = crate::pack_manifest::Manifest::load(path)?;
+            let entry = path.join(&manifest.entry);
+            (entry, true, manifest.name)
+        } else {
+            (
+                path.to_path_buf(),
+                false,
+                path.file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "未命名".to_string()),
+            )
+        };
+        let text = std::fs::read_to_string(&source)
+            .map_err(|e| e125(format!("读不了 {}：{}", source.display(), e)))?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let mut name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "未命名".to_string());
+        let mut name = default_name;
         let mut expected_lines: Vec<String> = Vec::new();
         let mut has_output = false;
         let mut expected_error: Option<String> = None;
@@ -217,7 +236,7 @@ impl Case {
                 expected_error = Some(normalize_code(value.trim()).ok_or_else(|| {
                     e125(format!(
                         "{} 第 {} 行的 @期望错误 要写成 E027 这样的错误码",
-                        path.display(),
+                        source.display(),
                         idx + 1
                     ))
                 })?);
@@ -225,7 +244,7 @@ impl Case {
                 let ms: u64 = value.trim().parse().map_err(|_| {
                     e125(format!(
                         "{} 第 {} 行的 @超时 不是正整数：{}",
-                        path.display(),
+                        source.display(),
                         idx + 1,
                         value.trim()
                     ))
@@ -233,7 +252,7 @@ impl Case {
                 if ms == 0 {
                     return Err(e125(format!(
                         "{} 第 {} 行的 @超时 必须大于 0",
-                        path.display(),
+                        source.display(),
                         idx + 1
                     )));
                 }
@@ -243,7 +262,7 @@ impl Case {
                 if value.is_empty() {
                     return Err(e125(format!(
                         "{} 第 {} 行的 @名称 不能为空",
-                        path.display(),
+                        source.display(),
                         idx + 1
                     )));
                 }
@@ -253,6 +272,8 @@ impl Case {
 
         Ok(Case {
             path: path.to_path_buf(),
+            source,
+            is_package,
             name,
             expected_output: if has_output {
                 Some(expected_lines.join("\n"))
@@ -286,7 +307,12 @@ fn collect_cases(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     entries.sort();
     for path in entries {
         if path.is_dir() {
-            collect_cases(&path, out)?;
+            // 带 `砾包.toml` 的目录整体算一个用例：走 `micc pack` 才能带依赖。
+            if path.join("砾包.toml").is_file() {
+                out.push(path);
+            } else {
+                collect_cases(&path, out)?;
+            }
         } else if path.extension().and_then(|e| e.to_str()) == Some("jsh") {
             out.push(path);
         }
@@ -312,11 +338,21 @@ fn matches(case: &Case, root: &Path, filters: &[String]) -> bool {
 
 fn run_case(micc: &Path, jmrun: &Path, case: &Case, default_timeout: u64) -> Outcome {
     let jmb = temp_jmb();
-    let compiled = Command::new(micc)
-        .arg(&case.path)
-        .arg("-o")
-        .arg(&jmb)
-        .output();
+    let compiled = if case.is_package {
+        Command::new(micc)
+            .arg("pack")
+            .arg("--目录")
+            .arg(&case.path)
+            .arg("-o")
+            .arg(&jmb)
+            .output()
+    } else {
+        Command::new(micc)
+            .arg(&case.path)
+            .arg("-o")
+            .arg(&jmb)
+            .output()
+    };
     let compiled = match compiled {
         Ok(output) => output,
         Err(e) => {
@@ -359,10 +395,16 @@ fn run_case(micc: &Path, jmrun: &Path, case: &Case, default_timeout: u64) -> Out
             return Outcome::Fail(format!("期望错误 {}，但程序正常结束", code));
         }
         if !stderr.contains(&format!("错误[{}]", code)) {
-            return Outcome::Fail(format!("期望错误 {}，实际输出：\n{}", code, stderr));
+            return Outcome::Fail(with_site(
+                format!("期望错误 {}，实际输出：\n{}", code, stderr),
+                &stderr,
+            ));
         }
     } else if status_code != Some(0) {
-        return Outcome::Fail(format!("退出码 {:?}（非 0）：\n{}", status_code, stderr));
+        return Outcome::Fail(with_site(
+            format!("退出码 {:?}（非 0）：\n{}", status_code, stderr),
+            &stderr,
+        ));
     }
 
     if let Some(expected) = &case.expected_output {
@@ -376,6 +418,34 @@ fn run_case(micc: &Path, jmrun: &Path, case: &Case, default_timeout: u64) -> Out
         }
     }
     Outcome::Pass
+}
+
+/// jmrun 失败时会补一行「于 文件:行」（`.jmb` 带调试段时）。
+fn error_site(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("于 "))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 失败详情里追加「位置：文件:行」，让断言失败能直接跳回源码。
+/// jmrun 自己那行「于 …」先去重，统一用下面的「位置：」呈现。
+fn with_site(detail: String, stderr: &str) -> String {
+    let mut kept: Vec<&str> = detail
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("于 "))
+        .collect();
+    while kept.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        kept.pop();
+    }
+    let mut out = kept.join("\n");
+    if let Some(site) = error_site(stderr) {
+        out.push_str("\n位置：");
+        out.push_str(&site);
+    }
+    out
 }
 
 /// 子进程执行结果；超时与启动失败要分开报。

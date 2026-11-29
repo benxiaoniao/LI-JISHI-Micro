@@ -35,10 +35,10 @@ try {
         return @{ code = $LASTEXITCODE; out = $out }
     }
 
-    # 仓库自带用例目录
+    # 仓库自带用例目录（含三个 `标准库/断言库` 的包用例）
     $r = Run-Test @("--jmrun", $jmrun)
     Check "tests/cases 默认目录全部通过" `
-        (($r.code -eq 0) -and $r.out.Contains("通过 3") -and $r.out.Contains("[通过]")) $r.out
+        (($r.code -eq 0) -and $r.out.Contains("通过 6") -and $r.out.Contains("[通过]")) $r.out
 
     # 临时正/负用例
     $okDir = Join-Path $sandbox "正常"
@@ -84,6 +84,18 @@ try {
     $r = Run-Test @("--目录", $badDir, "--jmrun", $jmrun)
     Check "失败用例：退出码 1 并打印 E027" `
         (($r.code -eq 1) -and $r.out.Contains("[不通过]") -and $r.out.Contains("E027")) $r.out
+    Check "失败详情带「位置：文件:行」" `
+        ($r.out -match "位置：.*失败\.jsh:1") $r.out
+
+    # LI062：带 砾包.toml 的目录整体算一个包用例（走 micc pack，能带 标准库/断言库 依赖）
+    $pkgCase = Join-Path $sandbox "包用例"
+    New-Item -ItemType Directory -Path $pkgCase -Force | Out-Null
+    Write-Utf8 (Join-Path $pkgCase "砾包.toml") `
+        "[包]`n名字 = ""包用例""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n`n[依赖]`n断言库 = { 路径 = ""$($root -replace '\\', '/')/标准库/断言库"", 版本 = ""^0.1.0"" }`n"
+    Write-Utf8 (Join-Path $pkgCase "主.jsh") "# @期望输出: 包用例：通过`n断言库.相等(1 + 1, 2)`n打印(`"包用例：通过`")`n"
+    $r = Run-Test @("--目录", $pkgCase, "--jmrun", $jmrun)
+    Check "包用例：目录当用例跑（micc pack + 依赖断言库）" `
+        (($r.code -eq 0) -and $r.out.Contains("通过 1") -and (-not $r.out.Contains("[不通过]"))) $r.out
 
     $r = Run-Test @("--目录", (Join-Path $sandbox "不存在"), "--jmrun", $jmrun)
     Check "缺用例目录：E125" `

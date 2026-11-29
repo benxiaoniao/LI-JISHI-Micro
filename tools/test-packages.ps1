@@ -1932,6 +1932,38 @@ JSON = { 路径 = "$jsonPath", 版本 = "^0.1.0" }
         (($docLink -ne "") -and ($docHtml -match 'API 文档') -and (Test-Path $docTarget)) `
         ($o + "`n文档链接：" + $docLink)
 
+    # ---------- 28. LI062：跨包调用嵌套 + 标准库/断言库 ----------
+    # 回归点：`甲.加一(甲.加一(1))` 这种实参里的跨包调用以前不会被改写，运行期报 E004。
+    $nestRoot = Join-Path $sandbox "嵌套跨包"
+    $nestDep = Join-Path $nestRoot "甲"
+    $nestApp = Join-Path $nestRoot "应用"
+    New-Pkg $nestDep "[包]`n名字 = ""甲""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n`n[导出]`n名字 = [""加一""]`n" "函数 加一(x):`n    返回 x + 1`n"
+    New-Pkg $nestApp "[包]`n名字 = ""应用""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n`n[依赖]`n甲 = { 路径 = ""../甲"", 版本 = ""^1.0.0"" }`n" `
+        "打印(甲.加一(甲.加一(1)))`n"
+    & $micc pack --目录 $nestApp -o (Join-Path $nestRoot "应用.jmb") | Out-Null
+    $nestOut = ((& $jmrun (Join-Path $nestRoot "应用.jmb") 2>&1 | Out-String).TrimEnd() -replace "`r`n", "`n")
+    Check "跨包：实参里的嵌套调用被正确改写" `
+        (($LASTEXITCODE -eq 0) -and ($nestOut -eq "3")) $nestOut
+
+    $assertDep = (Join-Path $root "标准库/断言库") -replace '\\', '/'
+    $assertApp = Join-Path $nestRoot "断言应用"
+    New-Pkg $assertApp "[包]`n名字 = ""断言应用""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n`n[依赖]`n断言库 = { 路径 = ""$assertDep"", 版本 = ""^0.1.0"" }`n" `
+        ("断言库.相等(1 + 1, 2)`n" + "断言库.不等(1, 2)`n" + "断言库.近似(3.14, 3.1416, 0.01)`n" + "打印(""断言库：通过"")`n")
+    & $micc pack --目录 $assertApp -o (Join-Path $nestRoot "断言应用.jmb") | Out-Null
+    $assertOut = ((& $jmrun (Join-Path $nestRoot "断言应用.jmb") 2>&1 | Out-String).TrimEnd() -replace "`r`n", "`n")
+    Check "标准库/断言库：相等/不等/近似在固件同款字节码下通过" `
+        (($LASTEXITCODE -eq 0) -and ($assertOut -eq "断言库：通过")) $assertOut
+
+    $failApp = Join-Path $nestRoot "断言失败"
+    New-Pkg $failApp "[包]`n名字 = ""断言失败""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n`n[依赖]`n断言库 = { 路径 = ""$assertDep"", 版本 = ""^0.1.0"" }`n" `
+        "断言库.相等(1, 2)`n"
+    & $micc pack --目录 $failApp -o (Join-Path $nestRoot "断言失败.jmb") | Out-Null
+    $failOut = (& $jmrun (Join-Path $nestRoot "断言失败.jmb") 2>&1 | Out-String)
+    $failCode = $LASTEXITCODE
+    Check "标准库/断言库：失败带消息与「于 文件:行」" `
+        (($failCode -ne 0) -and ($failOut -match "E027") -and ($failOut -match "期望 2，实际 1") -and
+         ($failOut -match "于 .*主\.jsh:\d+")) $failOut
+
     Write-Host ("包用例：共 " + $script:total + " 个，失败 " + $script:fail + " 个，跳过 " + $script:skip + " 个")
     if ($script:fail -gt 0) { exit 1 }
     exit 0
