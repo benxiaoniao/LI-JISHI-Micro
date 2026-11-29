@@ -811,6 +811,7 @@ impl<'a> Renamer<'a> {
                     self.expr(a)?;
                 }
             }
+            ExprKind::Propagate(inner) => self.expr(inner)?,
             ExprKind::AnonFunc(params, param_types, ret_type, body) => {
                 for t in param_types.iter_mut() {
                     self.mangle_ann(t, e.line)?;
@@ -1039,6 +1040,7 @@ pub fn heap_estimate(stmts: &[Stmt], class_fields: &HashMap<String, usize>) -> u
                 }
                 n
             }
+            ExprKind::Propagate(inner) => expr(inner, cf),
             ExprKind::AnonFunc(_, _, _, body) => walk_stmts(body, cf),
             ExprKind::Match(subject, arms, else_value) => {
                 let mut n = expr(subject, cf);

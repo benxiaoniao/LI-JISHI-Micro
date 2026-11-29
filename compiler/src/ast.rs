@@ -79,6 +79,9 @@ pub enum ExprKind {
     Match(Box<Expr>, Vec<(Vec<MatchPattern>, Expr)>, Box<Expr>),
     /// `超.方法(实参...)`：显式调用父类实现，编译期确定目标代码对象。
     SuperCall(String, Vec<Expr>),
+    /// `表达式?`：只能写在 `捕获` / `确保` 块里；当前错误码非 0 就把该值原样重抛
+    /// （错误码保留），否则表达式的值照常可用。
+    Propagate(Box<Expr>),
     /// 方法内的 `本`
     SelfRef,
 }

@@ -502,6 +502,8 @@ fn obvious_ty(b: &Builder, fs: &FnState, e: &Expr) -> Option<Ty> {
             }
         }
         ExprKind::SafeMember(..) | ExprKind::SafeMethodCall(..) | ExprKind::SafeIndex(..) => None,
+        // `e?` 的值就是 `e` 的值（只在非零错误码时才重抛）。
+        ExprKind::Propagate(x) => obvious_ty(b, fs, x),
         ExprKind::Call(callee, _) => match &callee.kind {
             ExprKind::Name(n) => builtin_ret(n).or_else(|| {
                 b.func_sigs
@@ -654,11 +656,20 @@ fn emit_try_exits(fs: &mut FnState, b: &mut Builder, exits: &[usize]) -> Result<
         if let Some(fin) = fs.try_stack[i].finally.clone() {
             let saved = fs.try_stack.clone();
             fs.try_stack.truncate(i);
-            compile_stmts(fs, b, &fin)?;
+            compile_handler_stmts(fs, b, &fin)?;
             fs.try_stack = saved;
         }
     }
     Ok(())
+}
+
+/// 编译 `捕获` / `确保` 块：这两处有「当前错误」，`表达式?` 才合法。
+fn compile_handler_stmts(fs: &mut FnState, b: &mut Builder, body: &[Stmt]) -> Result<()> {
+    let saved = fs.in_handler;
+    fs.in_handler = true;
+    let r = compile_stmts(fs, b, body);
+    fs.in_handler = saved;
+    r
 }
 
 struct FnState {
@@ -688,6 +699,8 @@ struct FnState {
     in_init: bool,
     /// 当前函数/方法的返回类型标注（`--strict-type` 用来校验 `返回`）。
     ret_ann: Option<String>,
+    /// 正在编译 `捕获` / `确保` 块：此时 `表达式?` 才合法（有「当前错误」可重抛）。
+    in_handler: bool,
     /// 当前语句所属的源文件（调试表 `file_id`）。
     file_id: u8,
     /// 语句级调试标记（偏移 → 行号）。
@@ -1166,6 +1179,7 @@ fn collect_free_expr(e: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {
                 collect_free_expr(a, bound, out);
             }
         }
+        ExprKind::Propagate(x) => collect_free_expr(x, bound, out),
         ExprKind::AnonFunc(params, _, _, body) => {
             // 匿名函数体里的自由名字冒泡到本层，供中间层提前建立捕获。
             let mut child_bound: HashSet<String> = params.iter().cloned().collect();
@@ -1377,6 +1391,7 @@ pub fn compile(
         self_blocked: false,
         in_init: false,
         ret_ann: None,
+        in_handler: false,
         file_id: spans.last().map(|s| s.2).unwrap_or(0),
         marks: Vec::new(),
     };
@@ -1864,6 +1879,7 @@ fn compile_method(
         self_blocked: false,
         in_init: false,
         ret_ann: ret_type.map(|s| s.to_string()),
+        in_handler: false,
         file_id,
         marks: Vec::new(),
     };
@@ -1966,6 +1982,7 @@ fn compile_class_init(
         self_blocked: false,
         in_init: true,
         ret_ann: None,
+        in_handler: false,
         file_id,
         marks: Vec::new(),
     };
@@ -2099,6 +2116,7 @@ fn compile_function(
         self_blocked: false,
         in_init: false,
         ret_ann: ret_type.map(|s| s.to_string()),
+        in_handler: false,
         file_id,
         marks: Vec::new(),
     };
@@ -2588,7 +2606,7 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
                 // 确保段在下面统一编译；重抛逻辑放在它之后
                 let fin = fs.here();
                 fs.patch(skip, fin);
-                compile_stmts(fs, b, finally_body)?;
+                compile_handler_stmts(fs, b, finally_body)?;
                 fs.emit_u8(OP_LOAD_LOCAL, done_flag.unwrap());
                 let after = fs.jump(OP_JUMP_IF_FALSE);
                 // 到这里说明有异常：原样重抛（保留错误码）
@@ -2622,7 +2640,7 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
                         finally: Some(finally_body.clone()),
                         armed: true,
                     });
-                    compile_stmts(fs, b, catch_body)?;
+                    compile_handler_stmts(fs, b, catch_body)?;
                     fs.try_stack.pop();
                     fs.emit(OP_TRY_END);
                     let skip2 = fs.jump(OP_JUMP);
@@ -2636,7 +2654,7 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
                     let fin = fs.here();
                     fs.patch(skip, fin);
                     fs.patch(skip2, fin);
-                    compile_stmts(fs, b, finally_body)?;
+                    compile_handler_stmts(fs, b, finally_body)?;
                     fs.emit_u8(OP_LOAD_LOCAL, flag);
                     let after = fs.jump(OP_JUMP_IF_FALSE);
                     load_name(fs, b, "错误码", s.line, 1)?;
@@ -2655,7 +2673,7 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
                     fs.free_temp(t);
                     fs.free_temp(flag);
                 } else {
-                    compile_stmts(fs, b, catch_body)?;
+                    compile_handler_stmts(fs, b, catch_body)?;
                     let fin = fs.here();
                     fs.patch(skip, fin);
                 }
@@ -2738,7 +2756,7 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
                 if let Some(fin) = stack[i].finally.clone() {
                     let saved = fs.try_stack.clone();
                     fs.try_stack.truncate(i);
-                    compile_stmts(fs, b, &fin)?;
+                    compile_handler_stmts(fs, b, &fin)?;
                     fs.try_stack = saved;
                 }
             }
@@ -3263,6 +3281,39 @@ fn compile_expr(fs: &mut FnState, b: &mut Builder, e: &Expr) -> Result<()> {
                 .with_hint(format!("先写：导入 {}", m.name)));
             }
             load_name(fs, b, name, e.line, e.col)?;
+        }
+        ExprKind::Propagate(inner) => {
+            if !fs.in_handler {
+                return Err(CompileError::new(
+                    "E109",
+                    e.line,
+                    e.col,
+                    "「?」只能写在「捕获」或「确保」块里：它重抛当前错误",
+                )
+                .with_hint("没有捕获上下文就没有「当前错误」；要抛新错误请直接写 抛出"));
+            }
+            compile_expr(fs, b, inner)?;
+            let t = fs.alloc_temp(e.line, e.col)?;
+            fs.emit_u8(OP_STORE_LOCAL, t);
+            // 当前错误码非 0 才重抛；0 时表达式的值照常可用。
+            load_name(fs, b, "错误码", e.line, e.col)?;
+            fs.emit_u8(OP_CALL, 0);
+            let code = fs.alloc_temp(e.line, e.col)?;
+            fs.emit_u8(OP_STORE_LOCAL, code);
+            fs.emit_u8(OP_LOAD_LOCAL, code);
+            let ok = fs.jump(OP_JUMP_IF_FALSE);
+            // 把错误码原样写回待抛槽，再抛出这个值。
+            load_name(fs, b, "错误码", e.line, e.col)?;
+            fs.emit_u8(OP_LOAD_LOCAL, code);
+            fs.emit_u8(OP_CALL, 1);
+            fs.emit(OP_POP);
+            fs.emit_u8(OP_LOAD_LOCAL, t);
+            fs.emit(OP_THROW);
+            let end = fs.here();
+            fs.patch(ok, end);
+            fs.emit_u8(OP_LOAD_LOCAL, t);
+            fs.free_temp(code);
+            fs.free_temp(t);
         }
         ExprKind::Match(subject, arms, else_value) => {
             compile_match_value(fs, b, subject, arms, else_value, e.line, e.col)?;

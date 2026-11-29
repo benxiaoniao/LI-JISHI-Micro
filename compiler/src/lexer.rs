@@ -355,6 +355,7 @@ impl Lexer {
                 '|' => Some("|"),
                 '^' => Some("^"),
                 '~' => Some("~"),
+                '?' => Some("?"),
                 _ => None,
             };
             match single {

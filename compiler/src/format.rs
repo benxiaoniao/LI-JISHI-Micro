@@ -26,7 +26,7 @@ const MULTI_OPS: &[&str] = &[
     "?.", "?[",
 ];
 const PUNCT_CHARS: &str = "()[]{},.:：，、；";
-const NO_SPACE_BEFORE: &str = ")]}.,:：，、；";
+const NO_SPACE_BEFORE: &str = ")]}.,:：，、；?";
 
 const LIST_KEYWORDS: &[&str] = &[
     "返回", "令", "在", "导入", "创建", "新建", "抛出", "捕获", "确保", "如果", "当", "循环",

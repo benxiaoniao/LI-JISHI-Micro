@@ -117,6 +117,7 @@ try {
         @{ file = "确保里再抛.jsh"; code = "E027"; stage = "运行" },
         @{ file = "确保里返回初始化.jsh"; code = "E120"; stage = "编译" },
         @{ file = "确保中断在外.jsh"; code = "E109"; stage = "编译" },
+        @{ file = "问号在非捕获.jsh"; code = "E109"; stage = "编译" },
         @{ file = "用.jsh"; code = "E103"; stage = "编译" }
     )
     $fail = 0

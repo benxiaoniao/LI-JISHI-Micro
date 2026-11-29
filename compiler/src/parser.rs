@@ -1595,6 +1595,15 @@ impl Parser {
                         col,
                     };
                 }
+                Tok::Op("?") => {
+                    let (qline, qcol) = (self.peek().line, self.peek().col);
+                    self.pos += 1;
+                    e = Expr {
+                        kind: ExprKind::Propagate(Box::new(e)),
+                        line: qline,
+                        col: qcol,
+                    };
+                }
                 Tok::Op(".") => {
                     self.pos += 1;
                     if !matches!(self.peek().tok, Tok::Ident(_)) {
