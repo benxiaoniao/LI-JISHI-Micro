@@ -137,6 +137,9 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   `蓝牙加密` 查当前连接是否已加密，`蓝牙状态` 更新状态特征并推送通知。示例 `board/蓝牙状态`、`board/蓝牙吞吐`。
   电脑蓝牙实测（nRF/bleak 客户端）：配对码 123456 配对成功，连接期间板端 `加密=真`，读到状态并连续收到 8 条通知；
   吞吐 200 条 × 20 字节在 2.203 s 内收齐（≈1816 B/s 载荷）。
+  手机实测（LI063，Redmi Note 13 Pro + nRF Connect）：LE Secure Connections + 绑定成功（首次因没及时输 PIN 超时，
+  重连后通过），手机写入 `手机你好` 被 `蓝牙读取` 读到，订阅 `6e400011` 后通知到达；5 轮 × 200 条 × 20 字节
+  每轮约 2.0 s（板侧 10 ms 节奏）。日志见 [docs/verification/2026-11-29-li063-phone-ble.txt](docs/verification/2026-11-29-li063-phone-ble.txt)。
 - 休眠语义（LI052）：`休眠毫秒` 是 light sleep（RAM/VM 保留，定时唤醒），`深睡秒` 是 deep sleep
   （RAM 不保留，唤醒等价于复位，函数不返回）。只承诺这两种语义，不做长跑/电流验收。
   上板实测（2026-11-28）：`休眠毫秒(3000)` 返回 0，前后时基差 6000 ms / 6 000 411 µs，列表与长度原样保留
