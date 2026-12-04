@@ -64,6 +64,10 @@ pub const OP_CALL_SUPER: u8 = 43;
 pub const OP_ADD_GLOBAL_IMM: u8 = 44;
 /// LI065 超指令：`局部 += 常量`（U8 局部槽, U8 常量下标）。
 pub const OP_ADD_LOCAL_IMM: u8 = 45;
+/// LI066：静态调用顶层函数（U8 代码对象下标, U8 实参数）。
+/// 只在「该名字全程序从未被重新赋值/重定义」时生成，等价于 `LOAD_GLOBAL 名; CALL n`，
+/// 省掉一次全局读取与运行期的可调用值分派。
+pub const OP_CALL_STATIC: u8 = 46;
 
 /// 运算子码
 pub const BIN_ADD: u8 = 0;
@@ -114,9 +118,8 @@ pub fn operand(op: u8) -> Operand {
         | OP_TASK_SPAWN | OP_TASK_YIELD | OP_TASK_SLEEP | OP_TASK_KILL => Operand::None,
         OP_JUMP | OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE | OP_JUMP_IF_FALSE_OR_POP
         | OP_JUMP_IF_TRUE_OR_POP | OP_FOR_ITER | OP_TRY => Operand::U16,
-        OP_CALL_METHOD | OP_CALL_INIT | OP_CALL_SUPER | OP_ADD_GLOBAL_IMM | OP_ADD_LOCAL_IMM => {
-            Operand::U8U8
-        }
+        OP_CALL_METHOD | OP_CALL_INIT | OP_CALL_SUPER | OP_ADD_GLOBAL_IMM | OP_ADD_LOCAL_IMM
+        | OP_CALL_STATIC => Operand::U8U8,
         _ => Operand::U8,
     }
 }
@@ -169,6 +172,7 @@ pub fn op_name(op: u8) -> &'static str {
         OP_CALL_SUPER => "CALL_SUPER",
         OP_ADD_GLOBAL_IMM => "ADD_GLOBAL_IMM",
         OP_ADD_LOCAL_IMM => "ADD_LOCAL_IMM",
+        OP_CALL_STATIC => "CALL_STATIC",
         _ => "?",
     }
 }
@@ -208,7 +212,7 @@ pub fn emit_c_header() -> String {
     let mut s = String::new();
     s.push_str("/* 由 micc --emit-header 生成，请勿手改。 */\n");
     s.push_str("#ifndef JM_OPCODES_H\n#define JM_OPCODES_H\n\n");
-    let ops: [(u8, &str); 46] = [
+    let ops: [(u8, &str); 47] = [
         (OP_HALT, "OP_HALT"),
         (OP_CONST, "OP_CONST"),
         (OP_LOAD_LOCAL, "OP_LOAD_LOCAL"),
@@ -255,8 +259,9 @@ pub fn emit_c_header() -> String {
         (OP_CALL_SUPER, "OP_CALL_SUPER"),
         (OP_ADD_GLOBAL_IMM, "OP_ADD_GLOBAL_IMM"),
         (OP_ADD_LOCAL_IMM, "OP_ADD_LOCAL_IMM"),
+        (OP_CALL_STATIC, "OP_CALL_STATIC"),
     ];
-    for (v, n) in ops {
+    for &(v, n) in ops.iter() {
         s.push_str(&format!("#define {n} {v}\n"));
     }
     s.push_str("\n");
@@ -284,6 +289,23 @@ pub fn emit_c_header() -> String {
     s.push_str(&format!("#define K_TRUE {K_TRUE}\n"));
     s.push_str(&format!("#define K_FALSE {K_FALSE}\n"));
     s.push_str(&format!("#define K_DEC {K_DEC}\n\n"));
+    /* 画像用操作码名字表（只有定义 JM_PROFILE 的构建才编进去，固件 0 B）。 */
+    s.push_str("#ifdef JM_PROFILE\n");
+    s.push_str("#if defined(__GNUC__)\n#define JM_OP_NAMES_ATTR __attribute__((unused))\n#else\n#define JM_OP_NAMES_ATTR\n#endif\n");
+    s.push_str("static const char *const JM_OP_NAMES[256] JM_OP_NAMES_ATTR = {\n");
+    let mut names: [&str; 256] = [""; 256];
+    for &(v, n) in ops.iter() {
+        names[v as usize] = n.trim_start_matches("OP_");
+    }
+    for (i, n) in names.iter().enumerate() {
+        if n.is_empty() {
+            s.push_str("    0,\n");
+        } else {
+            s.push_str(&format!("    \"{n}\", /* {i} */\n"));
+        }
+    }
+    s.push_str("};\n");
+    s.push_str("#endif\n");
     s.push_str("#endif\n");
     s
 }

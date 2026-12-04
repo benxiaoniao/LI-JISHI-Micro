@@ -107,6 +107,10 @@ struct Builder {
     strict: bool,
     /// LI065 超指令：把 `名字 = 名字 ± 常量` 合成一条指令（默认开，`--no-super` 关闭）。
     super_ops: bool,
+    /// LI066：顶层函数名 → 预分配的代码对象下标（CALL_STATIC 与自递归都用它）。
+    func_slots: HashMap<String, u8>,
+    /// LI066：全程序被重新赋值/重定义的名字；这些名字不能静态绑定。
+    written_names: HashSet<String>,
     /// 顶层函数签名（名字 → 参数/返回类型标注）。
     func_sigs: HashMap<String, FuncSig>,
     /// 类下标 + 方法名 → 签名。
@@ -154,6 +158,8 @@ impl Builder {
             no_assert: false,
             strict: false,
             super_ops: true,
+            func_slots: HashMap::new(),
+            written_names: HashSet::new(),
             func_sigs: HashMap::new(),
             method_sigs: HashMap::new(),
             init_sigs: HashMap::new(),
@@ -1122,6 +1128,188 @@ fn method_name_idx(
     b.intern_name(name, line, col)
 }
 
+/// LI066：收集「可能写这个名字」的所有位置（重赋值、重声明、循环变量、捕获/解构绑定）。
+/// 顶层函数只有全程序都没出现在这里，才能用 `CALL_STATIC` 静态绑定。
+fn collect_written(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Import(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Enum(_) => {}
+            StmtKind::Let(n, e) => {
+                out.insert(n.clone());
+                collect_written_expr(e, out);
+            }
+            StmtKind::Assign(n, e) => {
+                out.insert(n.clone());
+                collect_written_expr(e, out);
+            }
+            StmtKind::AssignIndex(o, i, v) => {
+                collect_written_expr(o, out);
+                collect_written_expr(i, out);
+                collect_written_expr(v, out);
+            }
+            StmtKind::AssignMember(o, _, v) => {
+                collect_written_expr(o, out);
+                collect_written_expr(v, out);
+            }
+            StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Return(Some(e)) => {
+                collect_written_expr(e, out)
+            }
+            StmtKind::Return(None) => {}
+            StmtKind::Assert(c, m) => {
+                collect_written_expr(c, out);
+                if let Some(m) = m {
+                    collect_written_expr(m, out);
+                }
+            }
+            StmtKind::ThrowCode(a, b) => {
+                collect_written_expr(a, out);
+                collect_written_expr(b, out);
+            }
+            StmtKind::If { branches, else_body } => {
+                for (c, body) in branches {
+                    collect_written_expr(c, out);
+                    collect_written(body, out);
+                }
+                if let Some(b) = else_body {
+                    collect_written(b, out);
+                }
+            }
+            StmtKind::While(c, body) => {
+                collect_written_expr(c, out);
+                collect_written(body, out);
+            }
+            StmtKind::Repeat(e, body) => {
+                collect_written_expr(e, out);
+                collect_written(body, out);
+            }
+            StmtKind::ForEach(n, e, body) => {
+                out.insert(n.clone());
+                collect_written_expr(e, out);
+                collect_written(body, out);
+            }
+            StmtKind::ForRange(n, a, b, body) => {
+                out.insert(n.clone());
+                collect_written_expr(a, out);
+                collect_written_expr(b, out);
+                collect_written(body, out);
+            }
+            // 函数名本身不算「写」；但函数体里可能给别的全局赋值，要递归进去。
+            StmtKind::FuncDef { body, .. } => collect_written(body, out),
+            StmtKind::Class(c) => {
+                for (_, e) in &c.fields {
+                    collect_written_expr(e, out);
+                }
+                for m in &c.methods {
+                    collect_written(&m.body, out);
+                }
+            }
+            StmtKind::Match {
+                subject,
+                arms,
+                else_body,
+            } => {
+                collect_written_expr(subject, out);
+                let mut names = Vec::new();
+                for (pats, body) in arms {
+                    for p in pats {
+                        collect_pattern_binds(p, &mut names);
+                    }
+                    collect_written(body, out);
+                }
+                out.extend(names);
+                if let Some(b) = else_body {
+                    collect_written(b, out);
+                }
+            }
+            StmtKind::Try {
+                body,
+                catch_name,
+                catch_body,
+                finally_body,
+            } => {
+                if let Some(n) = catch_name {
+                    out.insert(n.clone());
+                }
+                collect_written(body, out);
+                collect_written(catch_body, out);
+                collect_written(finally_body, out);
+            }
+        }
+    }
+}
+
+fn collect_written_expr(e: &Expr, out: &mut HashSet<String>) {
+    match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Dec(_)
+        | ExprKind::Str(_)
+        | ExprKind::Nil
+        | ExprKind::True
+        | ExprKind::False
+        | ExprKind::Name(_)
+        | ExprKind::SelfRef => {}
+        ExprKind::List(items) => {
+            for x in items {
+                collect_written_expr(x, out);
+            }
+        }
+        ExprKind::Dict(pairs) => {
+            for (k, v) in pairs {
+                collect_written_expr(k, out);
+                collect_written_expr(v, out);
+            }
+        }
+        ExprKind::Bin(_, a, b) | ExprKind::Index(a, b) | ExprKind::Coalesce(a, b) => {
+            collect_written_expr(a, out);
+            collect_written_expr(b, out);
+        }
+        ExprKind::Unary(_, a) | ExprKind::Propagate(a) | ExprKind::Member(a, _) => {
+            collect_written_expr(a, out)
+        }
+        ExprKind::Compare(a, rest) => {
+            collect_written_expr(a, out);
+            for (_, b) in rest {
+                collect_written_expr(b, out);
+            }
+        }
+        ExprKind::Call(c, args) => {
+            collect_written_expr(c, out);
+            for a in args {
+                collect_written_expr(a, out);
+            }
+        }
+        ExprKind::SafeMember(o, _) => collect_written_expr(o, out),
+        ExprKind::SafeIndex(o, i) => {
+            collect_written_expr(o, out);
+            collect_written_expr(i, out);
+        }
+        ExprKind::SafeMethodCall(o, _, args) | ExprKind::MethodCall(o, _, args) => {
+            collect_written_expr(o, out);
+            for a in args {
+                collect_written_expr(a, out);
+            }
+        }
+        ExprKind::New(_, args) | ExprKind::SuperCall(_, args) => {
+            for a in args {
+                collect_written_expr(a, out);
+            }
+        }
+        ExprKind::AnonFunc(_, _, _, body) => collect_written(body, out),
+        ExprKind::Match(subject, arms, else_value) => {
+            collect_written_expr(subject, out);
+            for (pats, v) in arms {
+                let mut names = Vec::new();
+                for p in pats {
+                    collect_pattern_binds(p, &mut names);
+                }
+                out.extend(names);
+                collect_written_expr(v, out);
+            }
+            collect_written_expr(else_value, out);
+        }
+    }
+}
+
 fn collect_decls(stmts: &[Stmt], out: &mut Vec<String>) {
     for s in stmts {
         match &s.kind {
@@ -1169,8 +1357,7 @@ fn collect_decls(stmts: &[Stmt], out: &mut Vec<String>) {
 }
 
 /// 解构模式里的叶绑定名字：提前分配局部槽，臂内按普通变量使用。
-fn collect_pattern_binds(p: &MatchPattern, out: &mut Vec<String>) {
-    match p {
+fn collect_pattern_binds(p: &MatchPattern, out: &mut Vec<String>) {    match p {
         MatchPattern::Bind(n) => out.push(n.clone()),
         MatchPattern::List(items) => {
             for i in items {
@@ -1440,6 +1627,7 @@ pub fn compile(
     b.super_ops = super_ops;
     b.declared = collect_declared(stmts);
     collect_func_sigs(&mut b, stmts);
+    collect_written(stmts, &mut b.written_names);
     let module_name = b.intern_name("<模块>", 1, 1)?;
     b.codes.push(CodeObj {
         name_idx: module_name,
@@ -1454,6 +1642,33 @@ pub fn compile(
 
     // 枚举是纯编译期常量，先在类之前收集好，供类字段与方法体引用。
     collect_enums(&mut b, stmts)?;
+
+    // LI066：顶层函数先占代码槽，CALL_STATIC 与自递归都能在函数体编译前拿到下标。
+    // 重定义（同名第二次）说明运行期名字会被后一个覆盖，记为「可变」不再静态绑定。
+    for s in stmts {
+        if let StmtKind::FuncDef { name, .. } = &s.kind {
+            if b.func_slots.contains_key(name) {
+                b.written_names.insert(name.clone());
+                continue;
+            }
+            let idx = b.codes.len();
+            if idx >= 255 {
+                return Err(CompileError::new("E106", s.line, 1, "函数超过 255 个"));
+            }
+            let name_idx = b.intern_name(name, s.line, 1)?;
+            b.codes.push(CodeObj {
+                name_idx,
+                nparams: 0,
+                nlocals: 0,
+                code: Vec::new(),
+                caps: Vec::new(),
+                file_id: 0,
+                marks: Vec::new(),
+                locals: Vec::new(),
+            });
+            b.func_slots.insert(name.clone(), idx as u8);
+        }
+    }
 
     // 类先于模块代码编译：类表要在 `新建` 之前完整，方法体也独立成代码对象。
     compile_classes(&mut b, stmts, &imported, spans)?;
@@ -2157,6 +2372,8 @@ fn compile_function(
     line: u32,
     col: u32,
     file_id: u8,
+    // 顶层函数预分配的代码槽（LI066）；`None` 表示现场新建。
+    slot: Option<u8>,
 ) -> Result<u8> {
     if b.strict {
         for t in param_types.iter().flatten() {
@@ -2166,22 +2383,34 @@ fn compile_function(
             check_ann(b, t, line, col)?;
         }
     }
-    let idx = b.codes.len();
-    if idx >= 255 {
-        return Err(CompileError::new("E106", line, col, "函数超过 255 个"));
-    }
-    let idx = idx as u8;
     let name_idx = b.intern_name(name, line, col)?;
-    b.codes.push(CodeObj {
-        name_idx,
-        nparams: params.len() as u8,
-        nlocals: params.len() as u8,
-        code: Vec::new(),
-        caps: Vec::new(),
-        file_id,
-        marks: Vec::new(),
-        locals: Vec::new(),
-    });
+    let idx = match slot {
+        Some(i) if (i as usize) < b.codes.len() && b.codes[i as usize].code.is_empty() => i,
+        _ => {
+            let i = b.codes.len();
+            if i >= 255 {
+                return Err(CompileError::new("E106", line, col, "函数超过 255 个"));
+            }
+            b.codes.push(CodeObj {
+                name_idx,
+                nparams: params.len() as u8,
+                nlocals: params.len() as u8,
+                code: Vec::new(),
+                caps: Vec::new(),
+                file_id,
+                marks: Vec::new(),
+                locals: Vec::new(),
+            });
+            i as u8
+        }
+    };
+    if slot == Some(idx) {
+        let c = &mut b.codes[idx as usize];
+        c.name_idx = name_idx;
+        c.nparams = params.len() as u8;
+        c.nlocals = params.len() as u8;
+        c.file_id = file_id;
+    }
 
     let mut fs = FnState {
         code: Vec::new(),
@@ -2265,6 +2494,7 @@ fn emit_function_value(
     body: &[Stmt],
     line: u32,
     col: u32,
+    slot: Option<u8>,
 ) -> Result<()> {
     // 父帧里可见的名字：本帧局部槽 + 本帧已有的捕获槽。
     let mut visible: HashMap<String, u8> = fs.slots.clone();
@@ -2303,6 +2533,7 @@ fn emit_function_value(
         line,
         col,
         fs.file_id,
+        slot,
     )?;
     if b.codes[idx as usize].caps.is_empty() {
         fs.emit_u8(OP_MAKE_FUNCTION, idx);
@@ -2872,6 +3103,12 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             body,
             ..
         } => {
+            // 顶层函数复用预分配槽位；嵌套函数与匿名函数现场新建。
+            let slot = if fs.is_module {
+                b.func_slots.get(name).copied()
+            } else {
+                None
+            };
             emit_function_value(
                 fs,
                 b,
@@ -2883,6 +3120,7 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
                 body,
                 s.line,
                 1,
+                slot,
             )?;
             store_name(fs, b, name, s.line, 1)?;
         }
@@ -3517,6 +3755,7 @@ fn compile_expr(fs: &mut FnState, b: &mut Builder, e: &Expr) -> Result<()> {
                 body,
                 e.line,
                 e.col,
+                None,
             )?;
         }
         ExprKind::List(items) => {
@@ -3700,6 +3939,22 @@ fn compile_expr(fs: &mut FnState, b: &mut Builder, e: &Expr) -> Result<()> {
                             format!("模块「{}」里没有「{}」，是不是「{}」？", m.name, name, ent.name),
                         )
                         .with_hint("原生函数名在编译期校验，拼错不会等到运行时 E004"));
+                    }
+                    // LI066：零参顶层函数若全程序从未被重新赋值/重定义，直接静态调用。
+                    // 只对零参生成：带实参时静态调用要搬栈（RETURN 约定 base-1 是接收者槽），
+                    // ESP32-C3 上实测反而比 LOAD_GLOBAL+CALL 慢 0.76%（见性能基准 §4.5）。
+                    if args.is_empty() {
+                        if let Some(&code_idx) = b.func_slots.get(name) {
+                            if !b.written_names.contains(name)
+                                && matches!(
+                                    resolve(fs, b, name, callee.line, callee.col)?,
+                                    Res::Global(_)
+                                )
+                            {
+                                fs.emit_u8u8(OP_CALL_STATIC, code_idx, 0);
+                                return Ok(());
+                            }
+                        }
                     }
                     // 原生函数和普通全局函数一样按名字装载，运行期再绑定到 native 表。
                     load_name(fs, b, name, callee.line, callee.col)?;

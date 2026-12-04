@@ -4,11 +4,19 @@
 #include <time.h>
 #include "jishim.h"
 #include "jm_debug.h"
+#ifdef JM_PROFILE
+#include "jm_opcodes.h"
+#endif
 
 #ifdef JM_HOST_DEBUG
 /* 由 jm_vm.c 提供：--统计 时按指令累加。 */
 extern unsigned long long jm_instr_count;
 extern int jm_host_measure;
+#ifdef JM_PROFILE
+/* 由 jm_vm.c 提供：--画像 时的按操作码直方图。 */
+extern unsigned long long jm_op_count[256];
+extern int jm_host_profile;
+#endif
 /* jm_vm.c 每指令检查它；只有 --dbg 时才走断点/调试钩子。 */
 int jm_host_debug_active = 0;
 /* 非调试的 `--break` 也走 jm_host_break_hit；没有断点时跳过每指令调用。 */
@@ -1107,6 +1115,8 @@ int main(int argc, char **argv) {
     int dbg = 0;
     int stream = 0;
     int stats = 0;
+    /* 画像开关：只有 -DJM_PROFILE 的构建认识 `--画像`，其余构建恒 0。 */
+    int profile = 0;
     const char *bpfile = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--break") == 0 && i + 1 < argc) {
@@ -1130,6 +1140,10 @@ int main(int argc, char **argv) {
             dbg = 1;
         } else if (strcmp(u8arg(argv[i]), "--统计") == 0 || strcmp(argv[i], "--stats") == 0) {
             stats = 1;
+#ifdef JM_PROFILE
+        } else if (strcmp(u8arg(argv[i]), "--画像") == 0 || strcmp(argv[i], "--profile") == 0) {
+            profile = 1;
+#endif
         } else if (strcmp(u8arg(argv[i]), "--事件流") == 0 || strcmp(argv[i], "--ndjson") == 0) {
             stream = 1;
         } else if (!path) {
@@ -1159,6 +1173,16 @@ int main(int argc, char **argv) {
         fprintf(stderr, "--统计 不能与 --dbg 一起用\n");
         return 2;
     }
+#ifdef JM_PROFILE
+    if (profile && dbg) {
+        fprintf(stderr, "--画像 不能与 --dbg 一起用\n");
+        return 2;
+    }
+    if (profile && stats) {
+        fprintf(stderr, "--画像 与 --统计 只能选一个\n");
+        return 2;
+    }
+#endif
 #if !(defined(JM_HOST_DEBUG) && JM_DEBUG_HOOKS)
     if (dbg) {
         fprintf(stderr, "这个 jmrun 没有编译交互调试（缺 JM_DEBUG_HOOKS）\n");
@@ -1308,7 +1332,10 @@ int main(int argc, char **argv) {
 #ifdef JM_HOST_DEBUG
     jm_instr_count = 0;
     jm_host_measure = stats;
-    double stat_t0 = stats ? stat_now_ms() : 0.0;
+#ifdef JM_PROFILE
+    jm_host_profile = profile;
+#endif
+    double stat_t0 = (stats || profile) ? stat_now_ms() : 0.0;
 #endif
     int rc = jm_run(buf, (size_t)n);
 #ifdef JM_HOST_DEBUG
@@ -1319,6 +1346,45 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[统计] 指令 %llu 耗时 %.3f ms 吞吐 %.2f 百万指令/秒\n",
                 jm_instr_count, ms, mips);
     }
+#ifdef JM_PROFILE
+    if (profile) {
+        jm_host_profile = 0;
+        double ms = stat_now_ms() - stat_t0;
+        unsigned long long total = 0;
+        for (int k = 0; k < 256; k++) {
+            total += jm_op_count[k];
+        }
+        fprintf(stderr, "[画像] 总计 %llu 条指令，耗时 %.3f ms（含计数开销）\n",
+                total, ms);
+        /* 只打前 15 项：按次数降序，名次用简单选择（256 项，不值得排序算法）。 */
+        int shown[15];
+        for (int s = 0; s < 15; s++) {
+            int best = -1;
+            for (int k = 0; k < 256; k++) {
+                int used = 0;
+                for (int t = 0; t < s; t++) {
+                    if (shown[t] == k) {
+                        used = 1;
+                        break;
+                    }
+                }
+                if (used || jm_op_count[k] == 0) {
+                    continue;
+                }
+                if (best < 0 || jm_op_count[k] > jm_op_count[best]) {
+                    best = k;
+                }
+            }
+            if (best < 0) {
+                break;
+            }
+            shown[s] = best;
+            double pct = total ? (double)jm_op_count[best] * 100.0 / (double)total : 0.0;
+            fprintf(stderr, "[画像] %-18s %9llu %6.2f%%\n",
+                    JM_OP_NAMES[best] ? JM_OP_NAMES[best] : "?", jm_op_count[best], pct);
+        }
+    }
+#endif
 #endif
 #if JM_STACK_WATERMARK
     /* 观测构建专用：把本次运行的值栈峰值打到 stdout，便于按示例采集。 */

@@ -22,6 +22,12 @@ JmState jm_state;
 /* 主机基准：`jmrun --统计` 打开后按指令累加；固件不编这一段。 */
 unsigned long long jm_instr_count = 0;
 int jm_host_measure = 0;
+#ifdef JM_PROFILE
+/* LI066 画像：按操作码直方图，只在 `jmrun-profile`（-DJM_PROFILE）里编进去，
+ * 普通 jmrun 与固件都是 0 B / 0 开销。 */
+unsigned long long jm_op_count[256];
+int jm_host_profile = 0;
+#endif
 /* 只有 --dbg 才置 1：普通运行跳过每指令的断点/调试钩子调用。 */
 extern int jm_host_debug_active;
 /* 有 `--break`（含非调试单断点）或 --dbg 时置 1。 */
@@ -1142,13 +1148,17 @@ static int jm_green_pick(JmState *st) {
     }
 }
 
-/* 建一帧：普通调用与任务体共用。cl 非空时填捕获槽。 */
+/* 建一帧：普通调用与任务体共用。cl 非空时填捕获槽。
+ * `pce` 回传该代码对象的表项，调用方不必再查一次（LI066）。 */
 static int jm_green_push_frame(JmState *st, uint8_t idx, uint8_t argc,
-                               JmClosure *cl) {
+                               JmClosure *cl, const uint8_t **pce) {
     if (idx >= st->ncodes) {
         return jm_fail(st, E_CODE, "代码对象越界");
     }
     const uint8_t *nce = code_entry(st, idx);
+    if (pce) {
+        *pce = nce;
+    }
     uint8_t nparams = nce[5];
     uint8_t nl = nce[6];
     if (argc != nparams) {
@@ -1240,6 +1250,9 @@ JM_HOT int jm_execute(JmState *st) {
         s_disp[OP_BINOP] = &&L_binop;
         s_disp[OP_ADD_GLOBAL_IMM] = &&L_add_global_imm;
         s_disp[OP_ADD_LOCAL_IMM] = &&L_add_local_imm;
+        s_disp[OP_CALL] = &&L_call;
+        s_disp[OP_CALL_STATIC] = &&L_call_static;
+        s_disp[OP_RETURN] = &&L_return;
         s_disp[OP_CMP] = &&L_cmp;
         s_disp[OP_JUMP] = &&L_jump;
         s_disp[OP_JUMP_IF_FALSE] = &&L_jump_if_false;
@@ -1305,6 +1318,11 @@ L_dispatch:
         if (jm_host_measure) {
             jm_instr_count++;
         }
+#ifdef JM_PROFILE
+        if (jm_host_profile) {
+            jm_op_count[op]++;
+        }
+#endif
 #endif
 #if JM_THREADED
         goto *s_disp[op];
@@ -1424,107 +1442,9 @@ L_slow:
             }
             break;
         }
-        case OP_CALL: {
-            uint8_t argc = code[ip++];
-            if (st->sp < (int)argc + 1) {
-                VM_FAIL(E_UNDERFLOW, "调用时值栈不足");
-            }
-            JmValue callee = st->stack[st->sp - argc - 1];
-            if (JM_TAG(callee) == JM_TAG_BUILTIN) {
-                JmValue out;
-                if (jm_builtin_call(st, (uint8_t)JM_PAYLOAD(callee),
-                                    &st->stack[st->sp - argc], argc, &out)) {
-                    goto fault;
-                }
-                for (uint8_t i = 0; i < argc; i++) {
-                    jm_release_fast(st->stack[st->sp - argc + i]);
-                }
-                st->sp -= argc;
-                st->sp -= 1; /* 弹出被调用值 */
-                jm_release_fast(callee);
-                PUSH_V(out);
-                break;
-            }
-            if (JM_TAG(callee) == JM_TAG_FUNC) {
-                uint8_t idx = (uint8_t)JM_PAYLOAD(callee);
-                f->ip = ip;
-                if (jm_green_push_frame(st, idx, argc, 0)) {
-                    goto fault;
-                }
-                f = &st->frames[st->fp];
-                cur_code = idx;
-                ce = code_entry(st, idx);
-                cur_nlocals = ce[6];
-                code = st->base + rd16(ce + 0);
-                clen = rd16(ce + 2);
-                ip = 0;
-                break;
-            }
-            if (JM_TAG(callee) == JM_TAG_HEAP && jm_obj(callee)->type == JM_T_CLOSURE) {
-                JmClosure *cl = (JmClosure *)jm_obj(callee);
-                uint8_t idx = cl->code_idx;
-                f->ip = ip;
-                if (jm_green_push_frame(st, idx, argc, cl)) {
-                    goto fault;
-                }
-                f = &st->frames[st->fp];
-                cur_code = idx;
-                ce = code_entry(st, idx);
-                cur_nlocals = ce[6];
-                code = st->base + rd16(ce + 0);
-                clen = rd16(ce + 2);
-                ip = 0;
-                break;
-            }
-            VM_FAIL(E_NOT_CALLABLE, "这个值不能调用");
-        }
-        case OP_RETURN: {
-            JmValue ret;
-            POP_V(ret);
-            /* 正常路径编译器已发 TRY_END；这里兜底丢掉本帧遗留的尝试记录。 */
-            while (st->tp > 0 && st->tries[st->tp - 1].frame_idx == (uint8_t)st->fp) {
-                st->tp--;
-            }
-            if (st->fp == 0) {
-                jm_release_fast(ret);
-                JmGreenTask *g = &st->tasks[st->current];
-                if (st->current == 0) {
-                    g->sp = (uint16_t)st->sp;
-                    g->state = JM_TASK_DEAD;
-                    goto done;
-                }
-                /* 子任务退出：释放整片值栈与任务体，切走；槽位不复用。 */
-                while (st->sp > 0) {
-                    st->sp--;
-                    jm_release_fast(st->stack[st->sp]);
-                }
-                st->tp = 0;
-                g->sp = 0;
-                g->fp = 0;
-                g->tp = 0;
-                g->state = JM_TASK_DEAD;
-                jm_release_fast(g->body);
-                g->body = JM_UNDEF;
-                switched = 1;
-                break;
-            }
-            for (uint16_t i = 0; i < cur_nlocals; i++) {
-                jm_release_fast(st->stack[f->base + i]);
-            }
-            uint16_t pos = (uint16_t)(f->base - 1);
-            jm_release_fast(st->stack[pos]);
-            st->stack[pos] = ret;
-            st->sp = f->base;
-            st->fp--;
-            f = &st->frames[st->fp];
-            cur_code = f->code_idx;
-            ce = code_entry(st, cur_code);
-            code = st->base + rd16(ce + 0);
-            clen = rd16(ce + 2);
-            cur_nlocals = ce[6];
-            ip = f->ip;
-            break;
-        }
+        case OP_CALL: goto L_call;
+        case OP_CALL_STATIC: goto L_call_static;
+        case OP_RETURN: goto L_return;
         case OP_RETURN_METHOD: {
             JmValue ret;
             POP_V(ret);
@@ -2383,6 +2303,141 @@ L_slow:
         jm_release_fast(r);
         jm_release_fast(st->stack[f->base + a]);
         st->stack[f->base + a] = out;
+        VM_CONTINUE();
+    }
+    /* LI066：调用/返回也走计算跳转（fib 这类程序里两者合计占一成以上指令）。
+     * 处理体从 switch 搬到这里，`break` 统一换成 VM_CONTINUE()。 */
+    L_call: {
+        uint8_t argc = code[ip++];
+        if (st->sp < (int)argc + 1) {
+            VM_FAIL(E_UNDERFLOW, "调用时值栈不足");
+        }
+        JmValue callee = st->stack[st->sp - argc - 1];
+        if (JM_TAG(callee) == JM_TAG_BUILTIN) {
+            JmValue out;
+            if (jm_builtin_call(st, (uint8_t)JM_PAYLOAD(callee),
+                                &st->stack[st->sp - argc], argc, &out)) {
+                goto fault;
+            }
+            for (uint8_t i = 0; i < argc; i++) {
+                jm_release_fast(st->stack[st->sp - argc + i]);
+            }
+            st->sp -= argc;
+            st->sp -= 1; /* 弹出被调用值 */
+            jm_release_fast(callee);
+            PUSH_V(out);
+            VM_CONTINUE();
+        }
+        if (JM_TAG(callee) == JM_TAG_FUNC) {
+            uint8_t idx = (uint8_t)JM_PAYLOAD(callee);
+            const uint8_t *nce = 0;
+            f->ip = ip;
+            if (jm_green_push_frame(st, idx, argc, 0, &nce)) {
+                goto fault;
+            }
+            f = &st->frames[st->fp];
+            cur_code = idx;
+            ce = nce;
+            cur_nlocals = ce[6];
+            code = st->base + rd16(ce + 0);
+            clen = rd16(ce + 2);
+            ip = 0;
+            VM_CONTINUE();
+        }
+        if (JM_TAG(callee) == JM_TAG_HEAP && jm_obj(callee)->type == JM_T_CLOSURE) {
+            JmClosure *cl = (JmClosure *)jm_obj(callee);
+            uint8_t idx = cl->code_idx;
+            const uint8_t *nce = 0;
+            f->ip = ip;
+            if (jm_green_push_frame(st, idx, argc, cl, &nce)) {
+                goto fault;
+            }
+            f = &st->frames[st->fp];
+            cur_code = idx;
+            ce = nce;
+            cur_nlocals = ce[6];
+            code = st->base + rd16(ce + 0);
+            clen = rd16(ce + 2);
+            ip = 0;
+            VM_CONTINUE();
+        }
+        VM_FAIL(E_NOT_CALLABLE, "这个值不能调用");
+    }
+    /* LI066：静态调用顶层函数（U8 代码对象下标, U8 实参数）。
+     * 编译期已证明名字不会被重新赋值，栈上直接就是实参，不需要函数值。 */
+    L_call_static: {
+        uint8_t idx = code[ip++];
+        uint8_t argc = code[ip++];
+        const uint8_t *nce = 0;
+        /* RETURN 约定「base-1 是接收者槽」；静态调用没有接收者值，
+         * 把实参整体后移一格，空出的槽放立即数占位（release 无副作用）。 */
+        if (st->sp >= (int)st->stack_cap) {
+            VM_FAIL(E_STACK, st->current ? "任务值栈溢出" : "值栈溢出");
+        }
+        for (int k = (int)argc; k >= 1; k--) {
+            st->stack[st->sp - (int)argc + k] = st->stack[st->sp - (int)argc + k - 1];
+        }
+        st->stack[st->sp - argc] = jm_v_int(0);
+        st->sp++;
+        JM_HW_NOTE(st);
+        f->ip = ip;
+        if (jm_green_push_frame(st, idx, argc, 0, &nce)) {
+            goto fault;
+        }
+        f = &st->frames[st->fp];
+        cur_code = idx;
+        ce = nce;
+        cur_nlocals = ce[6];
+        code = st->base + rd16(ce + 0);
+        clen = rd16(ce + 2);
+        ip = 0;
+        VM_CONTINUE();
+    }
+    L_return: {
+        JmValue ret;
+        POP_V(ret);
+        /* 正常路径编译器已发 TRY_END；这里兜底丢掉本帧遗留的尝试记录。 */
+        while (st->tp > 0 && st->tries[st->tp - 1].frame_idx == (uint8_t)st->fp) {
+            st->tp--;
+        }
+        if (st->fp == 0) {
+            jm_release_fast(ret);
+            JmGreenTask *g = &st->tasks[st->current];
+            if (st->current == 0) {
+                g->sp = (uint16_t)st->sp;
+                g->state = JM_TASK_DEAD;
+                goto done;
+            }
+            /* 子任务退出：释放整片值栈与任务体，切走；槽位不复用。 */
+            while (st->sp > 0) {
+                st->sp--;
+                jm_release_fast(st->stack[st->sp]);
+            }
+            st->tp = 0;
+            g->sp = 0;
+            g->fp = 0;
+            g->tp = 0;
+            g->state = JM_TASK_DEAD;
+            jm_release_fast(g->body);
+            g->body = JM_UNDEF;
+            switched = 1;
+            VM_CONTINUE();
+        }
+        for (uint16_t i = 0; i < cur_nlocals; i++) {
+            jm_release_fast(st->stack[f->base + i]);
+        }
+        uint16_t pos = (uint16_t)(f->base - 1);
+        jm_release_fast(st->stack[pos]);
+        st->stack[pos] = ret;
+        st->sp = f->base;
+        st->fp--;
+        f = &st->frames[st->fp];
+        cur_code = f->code_idx;
+        ce = code_entry(st, cur_code);
+        code = st->base + rd16(ce + 0);
+        clen = rd16(ce + 2);
+        cur_nlocals = ce[6];
+        ip = f->ip;
         VM_CONTINUE();
     }
     L_cmp: {

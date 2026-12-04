@@ -47,6 +47,18 @@ try {
         -o ("build/jmrun" + $ExeSuffix)
     if ($LASTEXITCODE -ne 0) { throw "jmrun 构建失败" }
 
+    Write-Host "== 4b/7 构建画像版主机运行时（LI066：-DJM_PROFILE）"
+    # 与 jmrun 同一份源码，只多操作码直方图与名字表；--画像 用。
+    & $HostGcc $stdFlag -Wall -Wextra -O2 -DJM_HOST_DEBUG -DJM_DEBUG_HOOKS -DJM_PROFILE `
+        -I "runtime/include" -I "runtime/src" `
+        "runtime/src/jm_heap.c" "runtime/src/jm_vm.c" "runtime/src/jm_builtin.c" `
+        "runtime/src/jm_loader.c" "runtime/src/jm_error.c" "runtime/src/jm_native.c" `
+        "runtime/src/jm_debug.c" `
+        "runtime/port/host/jm_port_host.c" "runtime/port/host/jm_host_native.c" `
+        "runtime/port/host/jm_main.c" `
+        -o ("build/jmrun-profile" + $ExeSuffix)
+    if ($LASTEXITCODE -ne 0) { throw "jmrun-profile 构建失败" }
+
     Write-Host "== 5/7 构建原生 ABI v2 主机回归"
     & $HostGcc $stdFlag -Wall -Wextra -O2 `
         -I "runtime/include" -I "runtime/src" `

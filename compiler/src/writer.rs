@@ -4,9 +4,9 @@ use crate::opcodes::*;
 
 /// `.jmb` 魔数；`--check-langcard` 也从这里取，避免语言卡手写漂移。
 pub const MAGIC: [u8; 4] = *b"JMB1";
-/// 当前字节码格式版本（JMB v6：新增超指令 `ADD_GLOBAL_IMM` / `ADD_LOCAL_IMM`）。
-/// v6 的表结构与 v5 相同，加载器同时接受 5 与 6（旧包不用重编）。
-pub const VERSION: u8 = 6;
+/// 当前字节码格式版本（JMB v7：新增静态调用 `CALL_STATIC`；v6 是两条超指令）。
+/// v5–v7 的表结构相同，加载器同时接受 5/6/7（旧包不用重编）。
+pub const VERSION: u8 = 7;
 
 const HEADER_LEN: usize = 12;
 const CONST_ENTRY: usize = 8;

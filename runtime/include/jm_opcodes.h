@@ -48,6 +48,7 @@
 #define OP_CALL_SUPER 43
 #define OP_ADD_GLOBAL_IMM 44
 #define OP_ADD_LOCAL_IMM 45
+#define OP_CALL_STATIC 46
 
 #define BIN_ADD 0
 #define BIN_SUB 1
@@ -76,4 +77,269 @@
 #define K_FALSE 4
 #define K_DEC 5
 
+#ifdef JM_PROFILE
+#if defined(__GNUC__)
+#define JM_OP_NAMES_ATTR __attribute__((unused))
+#else
+#define JM_OP_NAMES_ATTR
+#endif
+static const char *const JM_OP_NAMES[256] JM_OP_NAMES_ATTR = {
+    "HALT", /* 0 */
+    "CONST", /* 1 */
+    "LOAD_LOCAL", /* 2 */
+    "STORE_LOCAL", /* 3 */
+    "LOAD_GLOBAL", /* 4 */
+    "STORE_GLOBAL", /* 5 */
+    "POP", /* 6 */
+    "DUP", /* 7 */
+    "SWAP", /* 8 */
+    "BINOP", /* 9 */
+    "NEG", /* 10 */
+    "NOT", /* 11 */
+    "CMP", /* 12 */
+    "JUMP", /* 13 */
+    "JUMP_IF_FALSE", /* 14 */
+    "JUMP_IF_TRUE", /* 15 */
+    "JUMP_IF_FALSE_OR_POP", /* 16 */
+    "JUMP_IF_TRUE_OR_POP", /* 17 */
+    "CALL", /* 18 */
+    "RETURN", /* 19 */
+    "BUILD_LIST", /* 20 */
+    "BUILD_DICT", /* 21 */
+    "GET_ITEM", /* 22 */
+    "SET_ITEM", /* 23 */
+    "GET_ITER", /* 24 */
+    "FOR_ITER", /* 25 */
+    "MAKE_FUNCTION", /* 26 */
+    "IMPORT", /* 27 */
+    "MAKE_CLOSURE", /* 28 */
+    "TRY", /* 29 */
+    "TRY_END", /* 30 */
+    "THROW", /* 31 */
+    "NEW_INSTANCE", /* 32 */
+    "GET_FIELD", /* 33 */
+    "SET_FIELD", /* 34 */
+    "CALL_METHOD", /* 35 */
+    "CALL_INIT", /* 36 */
+    "RETURN_METHOD", /* 37 */
+    "TASK_SPAWN", /* 38 */
+    "TASK_YIELD", /* 39 */
+    "TASK_SLEEP", /* 40 */
+    "TASK_WAIT", /* 41 */
+    "TASK_KILL", /* 42 */
+    "CALL_SUPER", /* 43 */
+    "ADD_GLOBAL_IMM", /* 44 */
+    "ADD_LOCAL_IMM", /* 45 */
+    "CALL_STATIC", /* 46 */
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+};
+#endif
 #endif
