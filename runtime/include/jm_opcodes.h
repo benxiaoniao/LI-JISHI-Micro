@@ -49,6 +49,8 @@
 #define OP_ADD_GLOBAL_IMM 44
 #define OP_ADD_LOCAL_IMM 45
 #define OP_CALL_STATIC 46
+#define OP_ADD_FIELD_LOCAL 47
+#define OP_ADD_LOCAL_LOCAL 48
 
 #define BIN_ADD 0
 #define BIN_SUB 1
@@ -131,8 +133,8 @@ static const char *const JM_OP_NAMES[256] JM_OP_NAMES_ATTR = {
     "ADD_GLOBAL_IMM", /* 44 */
     "ADD_LOCAL_IMM", /* 45 */
     "CALL_STATIC", /* 46 */
-    0,
-    0,
+    "ADD_FIELD_LOCAL", /* 47 */
+    "ADD_LOCAL_LOCAL", /* 48 */
     0,
     0,
     0,

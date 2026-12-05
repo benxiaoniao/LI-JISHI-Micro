@@ -68,6 +68,12 @@ pub const OP_ADD_LOCAL_IMM: u8 = 45;
 /// 只在「该名字全程序从未被重新赋值/重定义」时生成，等价于 `LOAD_GLOBAL 名; CALL n`，
 /// 省掉一次全局读取与运行期的可调用值分派。
 pub const OP_CALL_STATIC: u8 = 46;
+/// LI067 超指令：`对象.字段 = 对象.字段 + 局部`（U8 对象局部槽, U8 字段名下标, U8 值局部槽）。
+/// 合并 LOAD_LOCAL×2 + GET_FIELD + LOAD_LOCAL + BINOP + SET_FIELD 六条指令。
+pub const OP_ADD_FIELD_LOCAL: u8 = 47;
+/// LI067 超指令：`局部 = 局部 + 局部`（U8 目标槽, U8 值槽）。
+/// 合并 LOAD_LOCAL×2 + BINOP + STORE_LOCAL 四条指令。
+pub const OP_ADD_LOCAL_LOCAL: u8 = 48;
 
 /// 运算子码
 pub const BIN_ADD: u8 = 0;
@@ -108,6 +114,8 @@ pub enum Operand {
     U16,
     /// 两个连续 U8：用于 `CALL_METHOD` / `CALL_INIT`（名字/类下标 + 实参数）。
     U8U8,
+    /// 三个连续 U8：用于 `ADD_FIELD_LOCAL`（对象槽 + 字段名 + 值槽）。
+    U8U8U8,
 }
 
 /// 形态表：决定一条指令占几个字节。
@@ -119,7 +127,8 @@ pub fn operand(op: u8) -> Operand {
         OP_JUMP | OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE | OP_JUMP_IF_FALSE_OR_POP
         | OP_JUMP_IF_TRUE_OR_POP | OP_FOR_ITER | OP_TRY => Operand::U16,
         OP_CALL_METHOD | OP_CALL_INIT | OP_CALL_SUPER | OP_ADD_GLOBAL_IMM | OP_ADD_LOCAL_IMM
-        | OP_CALL_STATIC => Operand::U8U8,
+        | OP_CALL_STATIC | OP_ADD_LOCAL_LOCAL => Operand::U8U8,
+        OP_ADD_FIELD_LOCAL => Operand::U8U8U8,
         _ => Operand::U8,
     }
 }
@@ -173,6 +182,8 @@ pub fn op_name(op: u8) -> &'static str {
         OP_ADD_GLOBAL_IMM => "ADD_GLOBAL_IMM",
         OP_ADD_LOCAL_IMM => "ADD_LOCAL_IMM",
         OP_CALL_STATIC => "CALL_STATIC",
+        OP_ADD_FIELD_LOCAL => "ADD_FIELD_LOCAL",
+        OP_ADD_LOCAL_LOCAL => "ADD_LOCAL_LOCAL",
         _ => "?",
     }
 }
@@ -212,7 +223,7 @@ pub fn emit_c_header() -> String {
     let mut s = String::new();
     s.push_str("/* 由 micc --emit-header 生成，请勿手改。 */\n");
     s.push_str("#ifndef JM_OPCODES_H\n#define JM_OPCODES_H\n\n");
-    let ops: [(u8, &str); 47] = [
+    let ops: [(u8, &str); 49] = [
         (OP_HALT, "OP_HALT"),
         (OP_CONST, "OP_CONST"),
         (OP_LOAD_LOCAL, "OP_LOAD_LOCAL"),
@@ -260,6 +271,8 @@ pub fn emit_c_header() -> String {
         (OP_ADD_GLOBAL_IMM, "OP_ADD_GLOBAL_IMM"),
         (OP_ADD_LOCAL_IMM, "OP_ADD_LOCAL_IMM"),
         (OP_CALL_STATIC, "OP_CALL_STATIC"),
+        (OP_ADD_FIELD_LOCAL, "OP_ADD_FIELD_LOCAL"),
+        (OP_ADD_LOCAL_LOCAL, "OP_ADD_LOCAL_LOCAL"),
     ];
     for &(v, n) in ops.iter() {
         s.push_str(&format!("#define {n} {v}\n"));

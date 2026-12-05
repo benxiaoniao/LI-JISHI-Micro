@@ -4,9 +4,9 @@ use crate::opcodes::*;
 
 /// `.jmb` 魔数；`--check-langcard` 也从这里取，避免语言卡手写漂移。
 pub const MAGIC: [u8; 4] = *b"JMB1";
-/// 当前字节码格式版本（JMB v7：新增静态调用 `CALL_STATIC`；v6 是两条超指令）。
-/// v5–v7 的表结构相同，加载器同时接受 5/6/7（旧包不用重编）。
-pub const VERSION: u8 = 7;
+/// 当前字节码格式版本（JMB v8：新增字段/局部累加超指令；v7 是静态调用）。
+/// v5–v8 的表结构相同，加载器同时接受 5/6/7/8（旧包不用重编）。
+pub const VERSION: u8 = 8;
 
 const HEADER_LEN: usize = 12;
 const CONST_ENTRY: usize = 8;
@@ -328,7 +328,7 @@ pub fn write(prog: &Program, with_debug: bool) -> Result<Encoded> {
     let mut out = Vec::with_capacity(total + debug.as_ref().map(|d| d.len() + 6).unwrap_or(0));
     // 头
     out.extend_from_slice(&MAGIC);
-    out.push(VERSION); // version：JMB v6（新增两条超指令；表结构与 v5 相同）
+    out.push(VERSION); // version：JMB v8（新增字段/局部累加超指令；表结构与 v5 相同）
     out.push(0); // flags
     out.push(nconsts as u8);
     out.push(nnames as u8);
@@ -496,6 +496,13 @@ pub fn disassemble(prog: &Program) -> String {
                     let b = c.code[ip + 1];
                     ip += 2;
                     s.push_str(&format!("{}, {}", a, b));
+                }
+                Operand::U8U8U8 => {
+                    let a = c.code[ip];
+                    let b = c.code[ip + 1];
+                    let d = c.code[ip + 2];
+                    ip += 3;
+                    s.push_str(&format!("{}, {}, {}", a, b, d));
                 }
             }
             s.push('\n');

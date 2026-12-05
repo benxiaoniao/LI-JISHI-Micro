@@ -1250,6 +1250,8 @@ JM_HOT int jm_execute(JmState *st) {
         s_disp[OP_BINOP] = &&L_binop;
         s_disp[OP_ADD_GLOBAL_IMM] = &&L_add_global_imm;
         s_disp[OP_ADD_LOCAL_IMM] = &&L_add_local_imm;
+        s_disp[OP_ADD_FIELD_LOCAL] = &&L_add_field_local;
+        s_disp[OP_ADD_LOCAL_LOCAL] = &&L_add_local_local;
         s_disp[OP_CALL] = &&L_call;
         s_disp[OP_CALL_STATIC] = &&L_call_static;
         s_disp[OP_RETURN] = &&L_return;
@@ -1339,6 +1341,8 @@ L_slow:
         case OP_BINOP: goto L_binop;
         case OP_ADD_GLOBAL_IMM: goto L_add_global_imm;
         case OP_ADD_LOCAL_IMM: goto L_add_local_imm;
+        case OP_ADD_FIELD_LOCAL: goto L_add_field_local;
+        case OP_ADD_LOCAL_LOCAL: goto L_add_local_local;
         case OP_CMP: goto L_cmp;
         case OP_JUMP: goto L_jump;
         case OP_JUMP_IF_FALSE: goto L_jump_if_false;
@@ -2301,6 +2305,97 @@ L_slow:
         }
         jm_release_fast(cur);
         jm_release_fast(r);
+        jm_release_fast(st->stack[f->base + a]);
+        st->stack[f->base + a] = out;
+        VM_CONTINUE();
+    }
+    /* LI067 超指令：`对象.字段 = 对象.字段 + 局部`（U8 对象槽, U8 字段名下标, U8 值槽）。
+     * 对象与值都在局部槽里，省掉 3 次压栈/弹栈与 4 次分派。 */
+    L_add_field_local: {
+        uint8_t os = code[ip++];
+        uint8_t ni = code[ip++];
+        uint8_t vs = code[ip++];
+        if (os >= cur_nlocals || vs >= cur_nlocals) {
+            VM_FAIL(E_LOCAL, "局部槽越界");
+        }
+        if (ni >= st->nnames) {
+            VM_FAIL(E_NAMES, "名字下标越界");
+        }
+        JmValue rcv = st->stack[f->base + os];
+        if (rcv == JM_UNDEF) {
+            VM_FAIL(E_LOCAL, "读取未初始化的局部变量");
+        }
+        JmValue val = st->stack[f->base + vs];
+        if (val == JM_UNDEF) {
+            VM_FAIL(E_LOCAL, "读取未初始化的局部变量");
+        }
+        if (JM_TAG(rcv) != JM_TAG_HEAP || jm_obj(rcv)->type != JM_T_INSTANCE) {
+            VM_FAIL(E_NOT_INSTANCE, "只能对实例取字段");
+        }
+        JmInstance *in = (JmInstance *)jm_obj(rcv);
+        if (in->class_idx >= st->nclasses) {
+            VM_FAIL(E_FIELD, "实例的类下标越界");
+        }
+        int fi = class_field_slot(st, in->class_idx, ni);
+        if (fi < 0) {
+            VM_FAIL(E_FIELD, "实例没有这个字段");
+        }
+        JmValue cur = in->fields[fi];
+        /* 快速路径：字段与增量都是整数，直接算并写回。 */
+        if (JM_TAG(cur) == JM_TAG_INT && JM_TAG(val) == JM_TAG_INT) {
+            int64_t res = (int64_t)jm_int(cur) + (int64_t)jm_int(val);
+            if (!int_range_ok(res)) {
+                VM_FAIL(E_OVERFLOW, "整数溢出");
+            }
+            in->fields[fi] = jm_v_int((int32_t)res);
+            VM_CONTINUE();
+        }
+        /* 慢路径：交给通用加法（文本拼接等），语义与六条指令完全一致。
+         * 局部槽与字段各自持有引用，GC 期间都可达；这里按原路径的引用计数配对。 */
+        JmValue out;
+        jm_retain_fast(cur);
+        jm_retain_fast(val);
+        if (jm_binop(st, BIN_ADD, cur, val, &out)) {
+            jm_release_fast(cur);
+            jm_release_fast(val);
+            goto fault;
+        }
+        jm_release_fast(cur);
+        jm_release_fast(val);
+        jm_release_fast(in->fields[fi]);
+        in->fields[fi] = out;
+        VM_CONTINUE();
+    }
+    /* LI067 超指令：`局部 = 局部 + 局部`（U8 目标槽, U8 值槽）。 */
+    L_add_local_local: {
+        uint8_t a = code[ip++];
+        uint8_t v = code[ip++];
+        if (a >= cur_nlocals || v >= cur_nlocals) {
+            VM_FAIL(E_LOCAL, "局部槽越界");
+        }
+        JmValue cur = st->stack[f->base + a];
+        JmValue val = st->stack[f->base + v];
+        if (cur == JM_UNDEF || val == JM_UNDEF) {
+            VM_FAIL(E_LOCAL, "读取未初始化的局部变量");
+        }
+        if (JM_TAG(cur) == JM_TAG_INT && JM_TAG(val) == JM_TAG_INT) {
+            int64_t res = (int64_t)jm_int(cur) + (int64_t)jm_int(val);
+            if (!int_range_ok(res)) {
+                VM_FAIL(E_OVERFLOW, "整数溢出");
+            }
+            st->stack[f->base + a] = jm_v_int((int32_t)res);
+            VM_CONTINUE();
+        }
+        JmValue out;
+        jm_retain_fast(cur);
+        jm_retain_fast(val);
+        if (jm_binop(st, BIN_ADD, cur, val, &out)) {
+            jm_release_fast(cur);
+            jm_release_fast(val);
+            goto fault;
+        }
+        jm_release_fast(cur);
+        jm_release_fast(val);
         jm_release_fast(st->stack[f->base + a]);
         st->stack[f->base + a] = out;
         VM_CONTINUE();

@@ -1104,6 +1104,7 @@ fn operand_name(o: Operand) -> &'static str {
         Operand::U8 => "1 字节",
         Operand::U16 => "2 字节",
         Operand::U8U8 => "1 字节 + 1 字节",
+        Operand::U8U8U8 => "1 字节 + 1 字节 + 1 字节",
     }
 }
 

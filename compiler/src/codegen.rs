@@ -749,6 +749,12 @@ impl FnState {
         self.code.push(a);
         self.code.push(b);
     }
+    fn emit_u8u8u8(&mut self, op: u8, a: u8, b: u8, c: u8) {
+        self.code.push(op);
+        self.code.push(a);
+        self.code.push(b);
+        self.code.push(c);
+    }
     fn here(&self) -> usize {
         self.code.len()
     }
@@ -962,7 +968,103 @@ fn try_fuse_imm(
     Ok(true)
 }
 
-fn store_name(fs: &mut FnState, b: &mut Builder, name: &str, line: u32, col: u32) -> Result<()> {    reject_enum_name(b, name, line, col)?;
+/// LI067：`局部 = 局部 + 局部` 合成 `ADD_LOCAL_LOCAL`。返回 `true` 表示已生成字节码。
+/// 与 `try_fuse_imm` 一样只在非严格模式下启用：普通路径的类型诊断会被融合绕过。
+fn try_fuse_local_add(
+    fs: &mut FnState,
+    b: &mut Builder,
+    name: &str,
+    e: &Expr,
+    line: u32,
+    col: u32,
+) -> Result<bool> {
+    if b.strict {
+        return Ok(false);
+    }
+    let ExprKind::Bin(BinOp::Add, lhs, rhs) = &e.kind else {
+        return Ok(false);
+    };
+    let ExprKind::Name(target) = &lhs.kind else {
+        return Ok(false);
+    };
+    let ExprKind::Name(added) = &rhs.kind else {
+        return Ok(false);
+    };
+    if target != name {
+        return Ok(false);
+    }
+    // 顺序与普通路径一致：先读目标（E112），再读被加数，最后才是写名字的检查。
+    let dst = match resolve(fs, b, name, line, col)? {
+        Res::Local(s) => s,
+        _ => return Ok(false),
+    };
+    let src = match resolve(fs, b, added, rhs.line, rhs.col)? {
+        Res::Local(s) => s,
+        _ => return Ok(false),
+    };
+    reject_enum_name(b, name, line, col)?;
+    if native_spec::entry(name).is_some() || vm_spec::reserved(name) {
+        return Err(CompileError::new(
+            "E115",
+            line,
+            col,
+            format!("原生/任务函数名「{}」是保留名，不能声明或赋值", name),
+        ));
+    }
+    fs.emit_u8u8(OP_ADD_LOCAL_LOCAL, dst, src);
+    Ok(true)
+}
+
+/// LI067：`对象.字段 = 对象.字段 + 局部` 合成 `ADD_FIELD_LOCAL`。
+/// 接收者只认「本」或同一个局部变量（两边写法必须一致），被加数只认局部变量。
+fn try_fuse_field_add(
+    fs: &mut FnState,
+    b: &mut Builder,
+    obj: &Expr,
+    name: &str,
+    val: &Expr,
+    line: u32,
+) -> Result<bool> {
+    if b.strict {
+        return Ok(false);
+    }
+    let ExprKind::Bin(BinOp::Add, lhs, rhs) = &val.kind else {
+        return Ok(false);
+    };
+    let ExprKind::Member(lobj, lname) = &lhs.kind else {
+        return Ok(false);
+    };
+    if lname != name {
+        return Ok(false);
+    }
+    let ExprKind::Name(added) = &rhs.kind else {
+        return Ok(false);
+    };
+    // 与普通路径同序：先查字段（E122/E123），再解析接收者与值。
+    let ni = field_name_idx(fs, b, obj, name, line, obj.col)?;
+    let oslot = match (&obj.kind, &lobj.kind) {
+        (ExprKind::SelfRef, ExprKind::SelfRef) => {
+            match fs.slots.get("本").or_else(|| fs.captures.get("本")) {
+                Some(&s) => s,
+                None => return Ok(false),
+            }
+        }
+        (ExprKind::Name(a), ExprKind::Name(c)) if a == c => match resolve(fs, b, a, obj.line, obj.col)? {
+            Res::Local(s) => s,
+            _ => return Ok(false),
+        },
+        _ => return Ok(false),
+    };
+    let vslot = match resolve(fs, b, added, rhs.line, rhs.col)? {
+        Res::Local(s) => s,
+        _ => return Ok(false),
+    };
+    fs.emit_u8u8u8(OP_ADD_FIELD_LOCAL, oslot, ni, vslot);
+    Ok(true)
+}
+
+fn store_name(fs: &mut FnState, b: &mut Builder, name: &str, line: u32, col: u32) -> Result<()> {
+    reject_enum_name(b, name, line, col)?;
     if native_spec::entry(name).is_some() || vm_spec::reserved(name) {
         return Err(CompileError::new(
             "E115",
@@ -2596,8 +2698,14 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
         }
         StmtKind::Assign(name, e) => {
             // LI065：`名字 = 名字 ± 整数常量` 合成一条超指令（`--no-super` 可关闭）。
-            if b.super_ops && try_fuse_imm(fs, b, name, e, s.line, e.col)? {
-                return Ok(());
+            // LI067：`局部 = 局部 + 局部` 同理。
+            if b.super_ops {
+                if try_fuse_local_add(fs, b, name, e, s.line, e.col)? {
+                    return Ok(());
+                }
+                if try_fuse_imm(fs, b, name, e, s.line, e.col)? {
+                    return Ok(());
+                }
             }
             compile_expr(fs, b, e)?;
             store_name(fs, b, name, s.line, e.col)?;
@@ -2609,6 +2717,10 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             fs.emit(OP_SET_ITEM);
         }
         StmtKind::AssignMember(obj, name, val) => {
+            // LI067：`对象.字段 = 对象.字段 + 局部` 合成一条超指令。
+            if b.super_ops && try_fuse_field_add(fs, b, obj, name, val, s.line)? {
+                return Ok(());
+            }
             let ni = field_name_idx(fs, b, obj, name, s.line, obj.col)?;
             compile_expr(fs, b, obj)?;
             compile_expr(fs, b, val)?;

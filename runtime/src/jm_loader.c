@@ -18,9 +18,9 @@ int jm_loader_init(JmState *st, const void *data, size_t len) {
     if (p[0] != 'J' || p[1] != 'M' || p[2] != 'B' || p[3] != '1') {
         return jm_fail(st, E_FILE, "不是 .jmb 文件（魔数不对）");
     }
-    /* v5–v7 表结构一致：v6 加两条超指令，v7 加静态调用；旧包原样可跑。 */
-    if (p[4] < 5 || p[4] > 7) {
-        return jm_fail(st, E_FILE, "不支持的字节码版本（需要 JMB v5/v6/v7）");
+    /* v5–v8 表结构一致：v6 加两条超指令，v7 加静态调用，v8 加字段/局部累加；旧包原样可跑。 */
+    if (p[4] < 5 || p[4] > 8) {
+        return jm_fail(st, E_FILE, "不支持的字节码版本（需要 JMB v5/v6/v7/v8）");
     }
     st->nconsts = p[6];
     st->nnames = p[7];
