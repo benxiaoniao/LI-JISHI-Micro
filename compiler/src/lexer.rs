@@ -34,6 +34,8 @@ pub enum Kw {
     New,
     SelfRef,
     Enum,
+    /// LI068：轻量记录类型（值语义，编译期展开）。
+    Record,
     Match,
     Case,
     Assert,
@@ -127,6 +129,7 @@ pub const KEYWORDS: &[(&str, Kw)] = &[
     ("新建", Kw::New),
     ("本", Kw::SelfRef),
     ("枚举", Kw::Enum),
+    ("记录", Kw::Record),
     ("匹配", Kw::Match),
     ("情形", Kw::Case),
     ("断言", Kw::Assert),

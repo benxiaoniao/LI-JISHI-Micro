@@ -113,6 +113,15 @@ pub struct ClassDecl {
     pub methods: Vec<MethodDecl>,
 }
 
+/// 轻量记录声明（LI068）：纯编译期类型，字段按固定顺序展开成连续局部槽。
+/// 记录变量只存在于函数体内，不进堆、不产生运行期类型对象。
+#[derive(Clone, Debug)]
+pub struct RecordDecl {
+    pub name: String,
+    /// 字段名与默认值（默认值必须是常量，供 `记录名()` 使用）。
+    pub fields: Vec<(String, Expr)>,
+}
+
 /// 枚举声明：成员取编译期整数常量，不产生运行期对象。
 #[derive(Clone, Debug)]
 pub struct EnumDecl {
@@ -189,6 +198,8 @@ pub enum StmtKind {
     Class(ClassDecl),
     /// 顶层枚举声明；只产生编译期整数常量。
     Enum(EnumDecl),
+    /// 顶层记录声明（LI068）；纯编译期类型，不产生字节码。
+    Record(RecordDecl),
     /// 匹配语句：主体只求值一次，按 `==`/区间顺序比较；只做语句，无返回值。
     Match {
         subject: Expr,

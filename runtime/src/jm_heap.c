@@ -13,6 +13,13 @@ uint8_t jm_heap[JM_HEAP_SIZE] __attribute__((aligned(4)));
 #define JM_HEAP_BYTES ((uint32_t)(JM_HEAP_SIZE & ~3u))
 #define JM_HEAP_END ((uint8_t *)jm_heap + JM_HEAP_BYTES)
 
+#ifdef JM_HOST_DEBUG
+/* LI068：宿主 --统计 用的分配计数（只看分配次数/字节，不影响固件）。
+ * 记录与类程序的「堆占用」对比靠这两个数：记录是 0 次分配。 */
+unsigned long long jm_heap_alloc_count = 0;
+unsigned long long jm_heap_alloc_bytes = 0;
+#endif
+
 void jm_heap_init(void) {
     JmBlk *b = (JmBlk *)jm_heap;
     b->size = JM_HEAP_BYTES;
@@ -61,6 +68,10 @@ void *jm_raw_alloc(size_t n) {
             }
             b->free = 0;
             memset(p + JM_BLK_HDR, 0, b->size - JM_BLK_HDR);
+#ifdef JM_HOST_DEBUG
+            jm_heap_alloc_count++;
+            jm_heap_alloc_bytes += b->size;
+#endif
             return p + JM_BLK_HDR;
         }
         p += b->size;

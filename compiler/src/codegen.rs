@@ -101,6 +101,9 @@ struct Builder {
     class_map: HashMap<String, u8>,
     /// 枚举名 → (成员名 → 编译期整数常量)。
     enums: HashMap<String, HashMap<String, i32>>,
+    /// LI068：记录名 → 记录定义（纯编译期，不占字节码/名字表）。
+    records: Vec<RecordInfo>,
+    record_map: HashMap<String, usize>,
     /// `--no-assert`：整句 `断言` 不生成字节码。
     no_assert: bool,
     /// `--strict-type`：校验类型标注（默认关闭，保持宽松）。
@@ -119,6 +122,13 @@ struct Builder {
     init_sigs: HashMap<u8, FuncSig>,
     /// 模块顶层声明/赋值的名字；这些名字即便与标准库同名，也按用户自己的算。
     declared: HashSet<String>,
+}
+
+/// 记录定义（LI068）：字段顺序 + 默认值（默认值在收集时已校验为常量）。
+#[derive(Clone)]
+struct RecordInfo {
+    fields: Vec<String>,
+    defaults: Vec<Expr>,
 }
 
 /// 类型标注（只做编译期校验，不进入字节码）。
@@ -155,6 +165,8 @@ impl Builder {
             classes: Vec::new(),
             class_map: HashMap::new(),
             enums: HashMap::new(),
+            records: Vec::new(),
+            record_map: HashMap::new(),
             no_assert: false,
             strict: false,
             super_ops: true,
@@ -611,6 +623,9 @@ fn collect_declared(stmts: &[Stmt]) -> HashSet<String> {
             StmtKind::Enum(e) => {
                 out.insert(e.name.clone());
             }
+            StmtKind::Record(r) => {
+                out.insert(r.name.clone());
+            }
             _ => {}
         }
     }
@@ -701,9 +716,22 @@ fn emit_custom_next(
     Ok(())
 }
 
+/// LI068：记录变量占用的连续局部槽。
+#[derive(Clone, Copy)]
+struct RecordBinding {
+    /// `Builder.records` 下标。
+    rec: usize,
+    /// 起始局部槽（字段按声明顺序依次占 base, base+1, ...）。
+    base: u8,
+}
+
 struct FnState {
     code: Vec<u8>,
     slots: HashMap<String, u8>,
+    /// LI068：本帧的记录变量（名字 → 记录类型与起始槽）。
+    records: HashMap<String, RecordBinding>,
+    /// LI068：外层帧的记录变量名；跨函数引用报 E153。
+    forbidden_records: HashSet<String>,
     /// 本函数捕获的外层变量：名字 → 本帧槽（只读）。
     captures: HashMap<String, u8>,
     /// 父帧里可见的槽：名字 → 父帧槽。
@@ -1063,7 +1091,172 @@ fn try_fuse_field_add(
     Ok(true)
 }
 
+/// LI068：外层函数里的记录变量不能跨函数引用（记录不装箱、也没有运行期类型）。
+fn check_outer_record(fs: &FnState, name: &str, line: u32, col: u32) -> Result<()> {
+    if fs.forbidden_records.contains(name)
+        && !fs.slots.contains_key(name)
+        && !fs.records.contains_key(name)
+    {
+        return Err(CompileError::new(
+            "E153",
+            line,
+            col,
+            format!(
+                "记录「{}」不能跨函数使用（记录是值语义局部数据，请在函数内重新构造）",
+                name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 构造记录：先把所有实参求值完，再逆序写入连续槽，
+/// 这样 `p = 点(p.y, p.x)` 不会读到被提前覆盖的字段。
+fn compile_record_construct(
+    fs: &mut FnState,
+    b: &mut Builder,
+    rec: usize,
+    args: &[Expr],
+    base: u8,
+    line: u32,
+    col: u32,
+) -> Result<()> {
+    let info = b.records[rec].clone();
+    let n = info.fields.len();
+    if args.len() > n {
+        return Err(CompileError::new(
+            "E150",
+            line,
+            col,
+            format!("记录构造只需要 {} 个实参，这里给了 {} 个", n, args.len()),
+        ));
+    }
+    for a in args {
+        compile_expr(fs, b, a)?;
+    }
+    for d in info.defaults.iter().skip(args.len()) {
+        compile_expr(fs, b, d)?;
+    }
+    for i in (0..n).rev() {
+        fs.emit_u8(OP_STORE_LOCAL, base + i as u8);
+    }
+    Ok(())
+}
+
+/// 整体拷贝：先读完再写回，源与目标相同也正确（引用计数由 LOAD/STORE 配对）。
+fn compile_record_copy(fs: &mut FnState, src: u8, dst: u8, n: u8) {
+    for i in 0..n {
+        fs.emit_u8(OP_LOAD_LOCAL, src + i);
+    }
+    for i in (0..n).rev() {
+        fs.emit_u8(OP_STORE_LOCAL, dst + i);
+    }
+}
+
+/// LI068：记录变量的整体赋值。返回 `Ok(true)` 表示已经生成字节码。
+fn try_record_store(
+    fs: &mut FnState,
+    b: &mut Builder,
+    name: &str,
+    e: &Expr,
+    line: u32,
+    col: u32,
+) -> Result<bool> {
+    let binding = match fs.records.get(name).copied() {
+        Some(x) => x,
+        None => {
+            if constructed_record(b, e).is_some() {
+                let msg = if fs.is_module {
+                    "记录变量只能写在函数体里（模块顶层变量是单个全局槽）"
+                } else {
+                    "记录构造的左边必须是记录变量：令 p = 记录名(...)"
+                };
+                return Err(CompileError::new("E150", line, col, msg));
+            }
+            return Ok(false);
+        }
+    };
+    if fs.is_module {
+        return Err(CompileError::new(
+            "E150",
+            line,
+            col,
+            "记录变量只能写在函数体里（模块顶层变量是单个全局槽）",
+        ));
+    }
+    match &e.kind {
+        ExprKind::Call(callee, args) => {
+            let ExprKind::Name(rn) = &callee.kind else {
+                return Err(CompileError::new(
+                    "E150",
+                    line,
+                    col,
+                    "记录变量的值只能是 记录名(...) 或同类型的记录变量",
+                ));
+            };
+            let Some(&rec) = b.record_map.get(rn) else {
+                return Err(CompileError::new(
+                    "E150",
+                    line,
+                    col,
+                    format!("「{}」不是记录类型，不能用来构造记录", rn),
+                ));
+            };
+            if rec != binding.rec {
+                return Err(CompileError::new(
+                    "E150",
+                    line,
+                    col,
+                    format!(
+                        "记录「{}」不能赋值给「{}」：两者不是同一种记录类型",
+                        rn, name
+                    ),
+                ));
+            }
+            compile_record_construct(fs, b, rec, args, binding.base, line, col)?;
+            Ok(true)
+        }
+        ExprKind::Name(src) => {
+            let Some(sb) = fs.records.get(src).copied() else {
+                return Err(CompileError::new(
+                    "E150",
+                    line,
+                    col,
+                    format!(
+                        "记录「{}」只能整体赋值为 记录名(...) 或同类型的记录变量",
+                        name
+                    ),
+                ));
+            };
+            if sb.rec != binding.rec {
+                return Err(CompileError::new(
+                    "E150",
+                    line,
+                    col,
+                    format!(
+                        "记录「{}」不能赋值给「{}」：两者不是同一种记录类型",
+                        src, name
+                    ),
+                ));
+            }
+            let n = b.records[binding.rec].fields.len() as u8;
+            compile_record_copy(fs, sb.base, binding.base, n);
+            Ok(true)
+        }
+        _ => Err(CompileError::new(
+            "E150",
+            line,
+            col,
+            format!(
+                "记录「{}」只能整体赋值为 记录名(...) 或同类型的记录变量",
+                name
+            ),
+        )),
+    }
+}
+
 fn store_name(fs: &mut FnState, b: &mut Builder, name: &str, line: u32, col: u32) -> Result<()> {
+    check_outer_record(fs, name, line, col)?;
     reject_enum_name(b, name, line, col)?;
     if native_spec::entry(name).is_some() || vm_spec::reserved(name) {
         return Err(CompileError::new(
@@ -1235,7 +1428,7 @@ fn method_name_idx(
 fn collect_written(stmts: &[Stmt], out: &mut HashSet<String>) {
     for s in stmts {
         match &s.kind {
-            StmtKind::Import(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Enum(_) => {}
+            StmtKind::Import(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Enum(_) | StmtKind::Record(_) => {}
             StmtKind::Let(n, e) => {
                 out.insert(n.clone());
                 collect_written_expr(e, out);
@@ -1418,6 +1611,8 @@ fn collect_decls(stmts: &[Stmt], out: &mut Vec<String>) {
             StmtKind::Let(n, _) => out.push(n.clone()),
             StmtKind::ForEach(n, _, _) | StmtKind::ForRange(n, _, _, _) => out.push(n.clone()),
             StmtKind::FuncDef { name, .. } => out.push(name.clone()),
+            // LI068：记录名不是局部值，字段默认值也不含可写名字。
+            StmtKind::Record(_) | StmtKind::Class(_) | StmtKind::Enum(_) => {}
             StmtKind::If { branches, else_body } => {
                 for (_, body) in branches {
                     collect_decls(body, out);
@@ -1592,6 +1787,7 @@ fn collect_free_stmts(stmts: &[Stmt], bound: &HashSet<String>, out: &mut Vec<Str
             }
             StmtKind::Class(_) => {}
             StmtKind::Enum(_) => {}
+            StmtKind::Record(_) => {}
             StmtKind::Match {
                 subject,
                 arms,
@@ -1744,6 +1940,8 @@ pub fn compile(
 
     // 枚举是纯编译期常量，先在类之前收集好，供类字段与方法体引用。
     collect_enums(&mut b, stmts)?;
+    // LI068：记录也是纯编译期类型，函数体展开时会用到字段顺序与默认值。
+    collect_records(&mut b, stmts)?;
 
     // LI066：顶层函数先占代码槽，CALL_STATIC 与自递归都能在函数体编译前拿到下标。
     // 重定义（同名第二次）说明运行期名字会被后一个覆盖，记为「可变」不再静态绑定。
@@ -1778,6 +1976,8 @@ pub fn compile(
     let mut fs = FnState {
         code: Vec::new(),
         slots: HashMap::new(),
+        records: HashMap::new(),
+        forbidden_records: HashSet::new(),
         captures: HashMap::new(),
         parent_slots: HashMap::new(),
         caps: Vec::new(),
@@ -1908,6 +2108,248 @@ fn collect_enums(b: &mut Builder, stmts: &[Stmt]) -> Result<()> {
         b.enums.insert(e.name.clone(), map);
     }
     Ok(())
+}
+
+/// LI068：收集顶层记录声明。记录是纯编译期类型：不占名字表、不生成字节码，
+/// 只把「字段顺序 + 常量默认值」记进 `Builder`，供函数体展开成连续局部槽。
+fn collect_records(b: &mut Builder, stmts: &[Stmt]) -> Result<()> {
+    // 记录名与顶层值名共用命名空间：`记录名(...)` 才能无歧义地当构造写法。
+    let mut top: HashSet<String> = HashSet::new();
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Let(n, _) | StmtKind::Assign(n, _) | StmtKind::ForEach(n, ..) | StmtKind::ForRange(n, ..) => {
+                top.insert(n.clone());
+            }
+            StmtKind::FuncDef { name, .. } => {
+                top.insert(name.clone());
+            }
+            StmtKind::Class(c) => {
+                top.insert(c.name.clone());
+            }
+            StmtKind::Enum(e) => {
+                top.insert(e.name.clone());
+            }
+            _ => {}
+        }
+    }
+    for s in stmts {
+        let StmtKind::Record(r) = &s.kind else {
+            continue;
+        };
+        if native_spec::entry(&r.name).is_some()
+            || vm_spec::reserved(&r.name)
+            || crate::langcard::BUILTIN_DOCS.iter().any(|d| d.name == r.name)
+        {
+            return Err(CompileError::new(
+                "E148",
+                s.line,
+                1,
+                format!("记录名「{}」与内建/任务函数重名", r.name),
+            ));
+        }
+        if b.record_map.contains_key(&r.name) || b.enums.contains_key(&r.name) || top.contains(&r.name) {
+            return Err(CompileError::new(
+                "E148",
+                s.line,
+                1,
+                format!("记录名「{}」与顶层名字（变量/函数/类/枚举/记录）重复", r.name),
+            ));
+        }
+        let mut names: HashSet<&str> = HashSet::new();
+        let mut fields = Vec::new();
+        let mut defaults = Vec::new();
+        for (fname, fexpr) in &r.fields {
+            if !names.insert(fname.as_str()) {
+                return Err(CompileError::new(
+                    "E149",
+                    s.line,
+                    1,
+                    format!("记录「{}」里重复的字段「{}」", r.name, fname),
+                ));
+            }
+            if !is_const_expr(fexpr) {
+                return Err(CompileError::new(
+                    "E149",
+                    s.line,
+                    fexpr.col,
+                    format!(
+                        "记录「{}.{}」的默认值必须是常量（整数/小数/文本/真/假/空）",
+                        r.name, fname
+                    ),
+                ));
+            }
+            fields.push(fname.clone());
+            defaults.push(fexpr.clone());
+        }
+        if fields.is_empty() {
+            return Err(CompileError::new(
+                "E149",
+                s.line,
+                1,
+                format!("记录「{}」至少要有一个字段", r.name),
+            ));
+        }
+        if fields.len() > 16 {
+            return Err(CompileError::new(
+                "E149",
+                s.line,
+                1,
+                format!("记录「{}」的字段超过 16 个（局部槽上限考虑）", r.name),
+            ));
+        }
+        b.record_map.insert(r.name.clone(), b.records.len());
+        b.records.push(RecordInfo { fields, defaults });
+    }
+    Ok(())
+}
+
+/// 记录默认值只允许字面量常量（负数按 `-1` 这类一元写法解析）。
+fn is_const_expr(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Dec(_) | ExprKind::Str(_) | ExprKind::Nil | ExprKind::True | ExprKind::False => true,
+        ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_) | ExprKind::Dec(_)),
+        _ => false,
+    }
+}
+
+/// 一段函数体里被声明为记录变量的名字（`令 p = 记录名(...)`）。
+/// 记录类型只由声明点决定，后续只能整体赋值或按字段读写。
+fn collect_record_locals(
+    b: &Builder,
+    stmts: &[Stmt],
+    out: &mut HashMap<String, usize>,
+) -> Result<()> {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Let(name, e) => {
+                // `令 p = 记录名(...)` 或 `令 q = p`（同类型拷贝）都会让名字成为记录变量。
+                let rec = match constructed_record(b, e) {
+                    Some(r) => Some(r),
+                    None => match &e.kind {
+                        ExprKind::Name(src) => out.get(src).copied(),
+                        _ => None,
+                    },
+                };
+                if let Some(rec) = rec {
+                    if let Some(prev) = out.get(name) {
+                        if *prev != rec {
+                            return Err(CompileError::new(
+                                "E150",
+                                s.line,
+                                1,
+                                format!("「{}」在同一个函数里被声明成两种记录类型", name),
+                            ));
+                        }
+                    } else {
+                        out.insert(name.clone(), rec);
+                    }
+                }
+            }
+            StmtKind::If { branches, else_body } => {
+                for (_, body) in branches {
+                    collect_record_locals(b, body, out)?;
+                }
+                if let Some(body) = else_body {
+                    collect_record_locals(b, body, out)?;
+                }
+            }
+            StmtKind::While(_, body) | StmtKind::Repeat(_, body) | StmtKind::ForEach(_, _, body) => {
+                collect_record_locals(b, body, out)?;
+            }
+            StmtKind::ForRange(_, _, _, body) => collect_record_locals(b, body, out)?,
+            StmtKind::Match { arms, else_body, .. } => {
+                for (_, body) in arms {
+                    collect_record_locals(b, body, out)?;
+                }
+                if let Some(body) = else_body {
+                    collect_record_locals(b, body, out)?;
+                }
+            }
+            StmtKind::Try { body, catch_body, finally_body, .. } => {
+                collect_record_locals(b, body, out)?;
+                collect_record_locals(b, catch_body, out)?;
+                collect_record_locals(b, finally_body, out)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// 右边是不是 `记录名(实参...)`。
+fn constructed_record(b: &Builder, e: &Expr) -> Option<usize> {
+    let ExprKind::Call(callee, _) = &e.kind else {
+        return None;
+    };
+    let ExprKind::Name(n) = &callee.kind else {
+        return None;
+    };
+    b.record_map.get(n).copied()
+}
+
+/// 分配局部槽：记录变量占连续 `字段数` 个槽，其余名字各占 1 个。
+/// 记录名不进 `slots`（避免被当成单个值），只进 `records`。
+fn alloc_locals(
+    fs: &mut FnState,
+    b: &Builder,
+    body: &[Stmt],
+    line: u32,
+    col: u32,
+) -> Result<()> {
+    let mut rec_locals: HashMap<String, usize> = HashMap::new();
+    collect_record_locals(b, body, &mut rec_locals)?;
+    // 子函数自己声明了同名记录时，可以正常使用（遮蔽外层的禁止名单）。
+    for n in rec_locals.keys() {
+        fs.forbidden_records.remove(n);
+    }
+    let mut decls = Vec::new();
+    collect_decls(body, &mut decls);
+    for d in decls {
+        if fs.slots.contains_key(&d) || fs.records.contains_key(&d) {
+            continue;
+        }
+        if b.record_map.contains_key(&d) {
+            return Err(CompileError::new(
+                "E148",
+                line,
+                col,
+                format!("记录名「{}」不能当变量名（会遮蔽记录构造写法）", d),
+            ));
+        }
+        if let Some(&rec) = rec_locals.get(&d) {
+            let width = b.records[rec].fields.len() as u16;
+            if fs.nlocals as u16 + width > 255 {
+                return Err(CompileError::new("E104", line, col, "局部变量超过 255 个"));
+            }
+            fs.records
+                .insert(d, RecordBinding { rec, base: fs.nlocals });
+            fs.nlocals += width as u8;
+            continue;
+        }
+        if fs.nlocals >= 255 {
+            return Err(CompileError::new("E104", line, col, "局部变量超过 255 个"));
+        }
+        let slot = fs.nlocals;
+        fs.nlocals += 1;
+        fs.slots.insert(d, slot);
+    }
+    Ok(())
+}
+
+fn record_field_index(b: &Builder, rec: usize, field: &str, line: u32, col: u32) -> Result<u8> {
+    match b.records[rec].fields.iter().position(|f| f == field) {
+        Some(i) => Ok(i as u8),
+        None => Err(CompileError::new(
+            "E151",
+            line,
+            col,
+            format!(
+                "记录没有字段「{}」；它有：{}",
+                field,
+                b.records[rec].fields.join("、")
+            ),
+        )),
+    }
 }
 
 fn compile_classes(
@@ -2247,6 +2689,36 @@ fn compile_method(
             check_ann(b, t, line, 1)?;
         }
     }
+    for (p, t) in params.iter().zip(param_types.iter()) {
+        if b.record_map.contains_key(p) {
+            return Err(CompileError::new(
+                "E148",
+                line,
+                1,
+                format!("记录名「{}」不能当参数名（会遮蔽记录构造写法）", p),
+            ));
+        }
+        if let Some(t) = t {
+            if b.record_map.contains_key(t) {
+                return Err(CompileError::new(
+                    "E152",
+                    line,
+                    1,
+                    format!("记录「{}」不能作为参数类型（记录只在函数体内按值展开）", t),
+                ));
+            }
+        }
+    }
+    if let Some(t) = ret_type {
+        if b.record_map.contains_key(t) {
+            return Err(CompileError::new(
+                "E152",
+                line,
+                1,
+                format!("记录「{}」不能作为返回类型（记录只在函数体内按值展开）", t),
+            ));
+        }
+    }
     let idx = b.codes.len();
     if idx >= 255 {
         return Err(CompileError::new("E106", line, 1, "函数超过 255 个"));
@@ -2266,6 +2738,8 @@ fn compile_method(
     let mut fs = FnState {
         code: Vec::new(),
         slots: HashMap::new(),
+        records: HashMap::new(),
+        forbidden_records: HashSet::new(),
         captures: HashMap::new(),
         parent_slots: HashMap::new(),
         caps: Vec::new(),
@@ -2301,18 +2775,7 @@ fn compile_method(
             return Err(CompileError::new("E109", line, 1, "参数重名"));
         }
     }
-    let mut decls = Vec::new();
-    collect_decls(body, &mut decls);
-    for d in decls {
-        if fs.slots.contains_key(&d) {
-            continue;
-        }
-        if fs.nlocals >= 255 {
-            return Err(CompileError::new("E104", line, 1, "局部变量超过 255 个"));
-        }
-        fs.slots.insert(d, fs.nlocals);
-        fs.nlocals += 1;
-    }
+    alloc_locals(&mut fs, b, body, line, 1)?;
 
     compile_stmts(&mut fs, b, body)?;
 
@@ -2369,6 +2832,8 @@ fn compile_class_init(
     let mut fs = FnState {
         code: Vec::new(),
         slots: HashMap::new(),
+        records: HashMap::new(),
+        forbidden_records: HashSet::new(),
         captures: HashMap::new(),
         parent_slots: HashMap::new(),
         caps: Vec::new(),
@@ -2476,6 +2941,8 @@ fn compile_function(
     file_id: u8,
     // 顶层函数预分配的代码槽（LI066）；`None` 表示现场新建。
     slot: Option<u8>,
+    // LI068：外层帧的记录变量名（跨函数引用要报 E153）。
+    forbidden_records: HashSet<String>,
 ) -> Result<u8> {
     if b.strict {
         for t in param_types.iter().flatten() {
@@ -2483,6 +2950,16 @@ fn compile_function(
         }
         if let Some(t) = ret_type {
             check_ann(b, t, line, col)?;
+        }
+    }
+    if let Some(t) = ret_type {
+        if b.record_map.contains_key(t) {
+            return Err(CompileError::new(
+                "E152",
+                line,
+                col,
+                format!("记录「{}」不能作为返回类型（记录只在函数体内按值展开）", t),
+            ));
         }
     }
     let name_idx = b.intern_name(name, line, col)?;
@@ -2517,6 +2994,8 @@ fn compile_function(
     let mut fs = FnState {
         code: Vec::new(),
         slots: HashMap::new(),
+        records: HashMap::new(),
+        forbidden_records,
         captures: HashMap::new(),
         parent_slots,
         caps: Vec::new(),
@@ -2539,6 +3018,24 @@ fn compile_function(
 
     for (i, p) in params.iter().enumerate() {
         reject_enum_name(b, p, line, col)?;
+        if b.record_map.contains_key(p) {
+            return Err(CompileError::new(
+                "E148",
+                line,
+                col,
+                format!("记录名「{}」不能当参数名（会遮蔽记录构造写法）", p),
+            ));
+        }
+        if let Some(t) = param_types.get(i).and_then(|t| t.as_ref()) {
+            if b.record_map.contains_key(t) {
+                return Err(CompileError::new(
+                    "E152",
+                    line,
+                    col,
+                    format!("记录「{}」不能作为参数类型（记录只在函数体内按值展开）", t),
+                ));
+            }
+        }
         if native_spec::entry(p).is_some() || vm_spec::reserved(p) {
             return Err(CompileError::new(
                 "E115",
@@ -2551,19 +3048,7 @@ fn compile_function(
             return Err(CompileError::new("E109", line, col, "参数重名"));
         }
     }
-    let mut decls = Vec::new();
-    collect_decls(body, &mut decls);
-    for d in decls {
-        if fs.slots.contains_key(&d) {
-            continue;
-        }
-        if fs.nlocals >= 255 {
-            return Err(CompileError::new("E104", line, col, "局部变量超过 255 个"));
-        }
-        let slot = fs.nlocals;
-        fs.nlocals += 1;
-        fs.slots.insert(d, slot);
-    }
+    alloc_locals(&mut fs, b, body, line, col)?;
 
     compile_stmts(&mut fs, b, body)?;
 
@@ -2636,6 +3121,13 @@ fn emit_function_value(
         col,
         fs.file_id,
         slot,
+        {
+            let mut f = fs.forbidden_records.clone();
+            for n in fs.records.keys() {
+                f.insert(n.clone());
+            }
+            f
+        },
     )?;
     if b.codes[idx as usize].caps.is_empty() {
         fs.emit_u8(OP_MAKE_FUNCTION, idx);
@@ -2674,6 +3166,17 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             }
             // 顶层类已由 compile_classes 预编译，这里不生成模块字节码。
         }
+        StmtKind::Record(_) => {
+            if !fs.is_module {
+                return Err(CompileError::new(
+                    "E147",
+                    s.line,
+                    1,
+                    "「记录」只能写在模块顶层",
+                ));
+            }
+            // 记录是纯编译期类型，已在 collect_records 收集，这里不生成字节码。
+        }
         StmtKind::Enum(_) => {
             if !fs.is_module {
                 return Err(CompileError::new(
@@ -2693,10 +3196,17 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             compile_match(fs, b, subject, arms, else_body.as_deref(), s.line)?;
         }
         StmtKind::Let(name, e) => {
+            if try_record_store(fs, b, name, e, s.line, e.col)? {
+                return Ok(());
+            }
             compile_expr(fs, b, e)?;
             store_name(fs, b, name, s.line, e.col)?;
         }
         StmtKind::Assign(name, e) => {
+            // LI068：记录整体赋值（构造或同类型拷贝）。
+            if try_record_store(fs, b, name, e, s.line, e.col)? {
+                return Ok(());
+            }
             // LI065：`名字 = 名字 ± 整数常量` 合成一条超指令（`--no-super` 可关闭）。
             // LI067：`局部 = 局部 + 局部` 同理。
             if b.super_ops {
@@ -2717,6 +3227,16 @@ fn compile_stmt(fs: &mut FnState, b: &mut Builder, s: &Stmt) -> Result<()> {
             fs.emit(OP_SET_ITEM);
         }
         StmtKind::AssignMember(obj, name, val) => {
+            // LI068：记录字段写连续局部槽。
+            if let ExprKind::Name(v) = &obj.kind {
+                if let Some(binding) = fs.records.get(v).copied() {
+                    let off = record_field_index(b, binding.rec, name, s.line, obj.col)?;
+                    compile_expr(fs, b, val)?;
+                    fs.emit_u8(OP_STORE_LOCAL, binding.base + off);
+                    return Ok(());
+                }
+                check_outer_record(fs, v, obj.line, obj.col)?;
+            }
             // LI067：`对象.字段 = 对象.字段 + 局部` 合成一条超指令。
             if b.super_ops && try_fuse_field_add(fs, b, obj, name, val, s.line)? {
                 return Ok(());
@@ -3769,6 +4289,18 @@ fn compile_expr(fs: &mut FnState, b: &mut Builder, e: &Expr) -> Result<()> {
             fs.emit_u8(OP_CONST, c);
         }
         ExprKind::Name(name) => {
+            if fs.records.contains_key(name) {
+                return Err(CompileError::new(
+                    "E152",
+                    e.line,
+                    e.col,
+                    format!(
+                        "记录「{}」是值语义聚合，不能当单个值用；请按字段读取（如 {}.字段），整体只能赋值",
+                        name, name
+                    ),
+                ));
+            }
+            check_outer_record(fs, name, e.line, e.col)?;
             if b.enums.contains_key(name) {
                 return Err(CompileError::new(
                     "E139",
@@ -3964,6 +4496,20 @@ fn compile_expr(fs: &mut FnState, b: &mut Builder, e: &Expr) -> Result<()> {
             fs.free_temp(t0);
         }
         ExprKind::Call(callee, args) => {
+            // LI068：`记录名(...)` 只能直接出现在 `令`/整体赋值的右边。
+            if let ExprKind::Name(n) = &callee.kind {
+                if b.record_map.contains_key(n) {
+                    return Err(CompileError::new(
+                        "E152",
+                        e.line,
+                        e.col,
+                        format!(
+                            "记录构造「{}(...)」只能直接写在 令 或整体赋值的右边（先赋给一个记录变量）",
+                            n
+                        ),
+                    ));
+                }
+            }
             if b.strict {
                 if let ExprKind::Name(n) = &callee.kind {
                     if let Some(sig) = b.func_sigs.get(n).cloned() {
@@ -4171,6 +4717,15 @@ fn compile_expr(fs: &mut FnState, b: &mut Builder, e: &Expr) -> Result<()> {
             fs.free_temp(t);
         }
         ExprKind::Member(obj, name) => {
+            // LI068：记录变量按字段读连续局部槽，不产生堆对象。
+            if let ExprKind::Name(v) = &obj.kind {
+                if let Some(binding) = fs.records.get(v).copied() {
+                    let off = record_field_index(b, binding.rec, name, e.line, e.col)?;
+                    fs.emit_u8(OP_LOAD_LOCAL, binding.base + off);
+                    return Ok(());
+                }
+                check_outer_record(fs, v, obj.line, obj.col)?;
+            }
             // `枚举名.成员`：编译期直接折成整数常量，不产生对象访问。
             let enum_hit = match &obj.kind {
                 ExprKind::Name(en) if b.enums.contains_key(en) => {

@@ -99,6 +99,11 @@ fn collect_top(
                 enums.insert(e.name.clone());
                 Some(e.name.clone())
             }
+            // LI068：记录名同样是模块级名字，依赖包里随顶层名字一起改名。
+            StmtKind::Record(r) => {
+                globals.insert(r.name.clone());
+                Some(r.name.clone())
+            }
             StmtKind::ForEach(n, _, _) | StmtKind::ForRange(n, _, _, _) => Some(n.clone()),
             _ => None,
         };
@@ -121,6 +126,7 @@ pub fn check_dependency_top_level(unit: &Unit) -> Result<()> {
                 | StmtKind::FuncDef { .. }
                 | StmtKind::Class(_)
                 | StmtKind::Enum(_)
+                | StmtKind::Record(_)
         );
         if !ok {
             return Err(CompileError::new(
@@ -156,6 +162,7 @@ fn stmt_label(k: &StmtKind) -> &'static str {
         StmtKind::FuncDef { .. } => "函数",
         StmtKind::Class(_) => "类",
         StmtKind::Enum(_) => "枚举",
+        StmtKind::Record(_) => "记录",
         StmtKind::Match { .. } => "匹配",
         StmtKind::Return(_) => "返回",
         StmtKind::Throw(_) | StmtKind::ThrowCode(..) => "抛出",
@@ -564,6 +571,17 @@ impl<'a> Renamer<'a> {
                     if let Some(m) = self.global_ref(&e.name) {
                         e.name = m;
                     }
+                }
+                Ok(())
+            }
+            StmtKind::Record(r) => {
+                if module {
+                    if let Some(m) = self.global_ref(&r.name) {
+                        r.name = m;
+                    }
+                }
+                for (_, e) in r.fields.iter_mut() {
+                    self.expr(e)?;
                 }
                 Ok(())
             }

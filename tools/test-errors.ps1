@@ -121,7 +121,12 @@ try {
         @{ file = "遍历缺迭代.jsh"; code = "E037"; stage = "运行" },
         @{ file = "迭代返回非迭代器.jsh"; code = "E036"; stage = "运行" },
         @{ file = "下一个返回非列表.jsh"; code = "E013"; stage = "运行" },
-        @{ file = "用.jsh"; code = "E103"; stage = "编译" }
+        @{ file = "用.jsh"; code = "E103"; stage = "编译" },
+        @{ file = "记录跨函数.jsh"; code = "E153"; stage = "编译" },
+        @{ file = "记录当值.jsh";   code = "E152"; stage = "编译" },
+        @{ file = "记录字段拼写.jsh"; code = "E151"; stage = "编译" },
+        @{ file = "记录参数.jsh";   code = "E152"; stage = "编译" },
+        @{ file = "记录顶层.jsh";   code = "E150"; stage = "编译" }
     )
     $fail = 0
     foreach ($c in $cases) {

@@ -318,4 +318,11 @@ mod tests {
         assert_eq!(format_source(src), src);
         assert_eq!(format_source(&format_source(src)), format_source(src));
     }
+
+    #[test]
+    fn record_roundtrip() {
+        let src = "记录 点:\n    令 x = 0\n    令 y = 0\n\n函数 跑():\n    令 p = 点(1, 2)\n    p.x = p.x + 1\n    返回 p.x\n";
+        assert_eq!(format_source(src), src);
+        assert_eq!(format_source(&format_source(src)), format_source(src));
+    }
 }

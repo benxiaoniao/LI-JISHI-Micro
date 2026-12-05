@@ -273,6 +273,51 @@ impl Parser {
     }
 
     /// 类体：调用前已经吃掉 `类`（或 `最终 类`）。
+    fn parse_record_body(&mut self, line: u32) -> Result<Stmt> {
+        let (name, _, _) = self.expect_ident()?;
+        self.expect_op(":")?;
+        self.expect_newline()?;
+        if !matches!(self.peek().tok, Tok::Indent) {
+            return Err(self.err("E109", "「记录」下面应该换行并缩进，写字段（令 名 = 默认值）"));
+        }
+        self.pos += 1;
+        let mut fields: Vec<(String, Expr)> = Vec::new();
+        while !matches!(self.peek().tok, Tok::Dedent | Tok::Eof) {
+            if matches!(self.peek().tok, Tok::Newline) {
+                self.pos += 1;
+                continue;
+            }
+            match self.peek().tok {
+                Tok::Kw(Kw::Ling) => {
+                    self.pos += 1;
+                    let (fname, _, _) = self.expect_ident()?;
+                    self.expect_op("=")?;
+                    let e = self.parse_expr()?;
+                    self.expect_newline()?;
+                    fields.push((fname, e));
+                }
+                _ => {
+                    let bad = self.peek().clone();
+                    return Err(CompileError::new(
+                        "E147",
+                        bad.line,
+                        bad.col,
+                        "记录体里只能写字段（令 名 = 默认值），不能写函数或其它语句",
+                    ));
+                }
+            }
+        }
+        if matches!(self.peek().tok, Tok::Dedent) {
+            self.pos += 1;
+        }
+        Ok(Stmt {
+            kind: StmtKind::Record(RecordDecl { name, fields }),
+            line,
+            is_private: false,
+        })
+    }
+
+    /// 类体：调用前已经吃掉 `类`（或 `最终 类`）。
     fn parse_class_body(&mut self, line: u32, is_final: bool) -> Result<Stmt> {
         let (name, _, _) = self.expect_ident()?;
         let parent = if matches!(self.peek().tok, Tok::Kw(Kw::Inherit)) {
@@ -891,6 +936,10 @@ impl Parser {
                 }
                 self.expect_kw(Kw::Class, "类")?;
                 self.parse_class_body(line, true)
+            }
+            Tok::Kw(Kw::Record) => {
+                self.pos += 1;
+                self.parse_record_body(line)
             }
             Tok::Kw(Kw::Enum) => {
                 self.pos += 1;

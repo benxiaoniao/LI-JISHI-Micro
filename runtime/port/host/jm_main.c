@@ -12,6 +12,9 @@
 /* 由 jm_vm.c 提供：--统计 时按指令累加。 */
 extern unsigned long long jm_instr_count;
 extern int jm_host_measure;
+/* 由 jm_heap.c 提供：--统计 时的堆分配累计（LI068）。 */
+extern unsigned long long jm_heap_alloc_count;
+extern unsigned long long jm_heap_alloc_bytes;
 #ifdef JM_PROFILE
 /* 由 jm_vm.c 提供：--画像 时的按操作码直方图。 */
 extern unsigned long long jm_op_count[256];
@@ -1345,6 +1348,8 @@ int main(int argc, char **argv) {
         double mips = ms > 0.0 ? (double)jm_instr_count / ms / 1000.0 : 0.0;
         fprintf(stderr, "[统计] 指令 %llu 耗时 %.3f ms 吞吐 %.2f 百万指令/秒\n",
                 jm_instr_count, ms, mips);
+        fprintf(stderr, "[统计] 堆分配 %llu 次 %llu 字节\n",
+                jm_heap_alloc_count, jm_heap_alloc_bytes);
     }
 #ifdef JM_PROFILE
     if (profile) {
