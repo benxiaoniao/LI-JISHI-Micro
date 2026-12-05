@@ -1,4 +1,5 @@
 mod ast;
+mod caps;
 mod codegen;
 mod dap;
 mod debug;
@@ -61,6 +62,9 @@ fn usage() {
     eprintln!("      micc --check-native       # CI 校验原生表头没漂移（不一致则退出码 1）");
     eprintln!("      micc --langcard           # 生成 docs/语言卡.md 与 spec/langcard.json");
     eprintln!("      micc --check-langcard     # CI 校验语言卡没漂移（不一致则退出码 1）");
+    eprintln!("      micc --caps [--格式 md|json] # 打印板能力矩阵（来源 native_spec.rs 的 support）");
+    eprintln!("      micc --emit-caps          # 生成 docs/能力矩阵.md 与 spec/capabilities.json");
+    eprintln!("      micc --check-caps         # CI 校验能力矩阵没漂移（不一致则退出码 1）");
 }
 
 fn read_jmb(path: &str) -> Option<Vec<u8>> {
@@ -338,6 +342,47 @@ fn main() {
     }
     if args[0] == "--check-langcard" {
         if let Err(e) = langcard::check() {
+            eprintln!("{}", e);
+            exit(1);
+        }
+        return;
+    }
+    if args[0] == "--caps" {
+        // 默认 Markdown；`--格式 json` 给工具链读。
+        let mut want_json = false;
+        let mut i = 1;
+        while i < args.len() {
+            if args[i] == "--格式" && i + 1 < args.len() {
+                match args[i + 1].as_str() {
+                    "md" => want_json = false,
+                    "json" => want_json = true,
+                    other => {
+                        eprintln!("--caps 的 --格式 只认 md 或 json，收到 {}", other);
+                        exit(2);
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            eprintln!("--caps 只接受 --格式 md|json，收到 {}", args[i]);
+            exit(2);
+        }
+        if want_json {
+            print!("{}", caps::render_json());
+        } else {
+            print!("{}", caps::render_markdown());
+        }
+        return;
+    }
+    if args[0] == "--emit-caps" {
+        if let Err(e) = caps::write_files() {
+            eprintln!("{}", e);
+            exit(1);
+        }
+        return;
+    }
+    if args[0] == "--check-caps" {
+        if let Err(e) = caps::check() {
             eprintln!("{}", e);
             exit(1);
         }

@@ -74,6 +74,7 @@ jobs:
           ./tools/build.ps1 -SkipPackages
           ./compiler/target/release/micc.exe --check-langcard
           ./compiler/target/release/micc.exe --check-native
+          ./compiler/target/release/micc.exe --check-caps
 
       - name: 固件交叉编译（类示例，整包最大）
         shell: pwsh
@@ -271,3 +272,4 @@ jobs:
           ./tools/build.ps1
           ./compiler/target/release/micc --check-langcard
           ./compiler/target/release/micc --check-native
+          ./compiler/target/release/micc --check-caps

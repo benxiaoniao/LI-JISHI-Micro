@@ -193,7 +193,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 
 ### 2.3 规范同步校验
 
-语言卡与原生表头都是生成物，改完规范来源要重新生成，再让校验通过：
+语言卡、原生表头与板能力矩阵都是生成物，改完规范来源要重新生成，再让校验通过：
 
 ```powershell
 compiler\target\release\micc.exe --langcard          # 生成 docs\语言卡.md 与 spec\langcard.json
@@ -201,10 +201,16 @@ compiler\target\release\micc.exe --check-langcard    # 校验语言卡没漂移
 compiler\target\release\micc.exe --check-native      # 校验 runtime\include\jm_native_table.h 没漂移
 compiler\target\release\micc.exe --emit-header       # 重新导出 runtime\include\jm_opcodes.h
 compiler\target\release\micc.exe --emit-native-header
+compiler\target\release\micc.exe --caps              # 打印板能力矩阵（--格式 json 给工具读）
+compiler\target\release\micc.exe --emit-caps         # 生成 docs\能力矩阵.md 与 spec\capabilities.json
+compiler\target\release\micc.exe --check-caps        # 校验能力矩阵没漂移
 ```
 
 规范来源：操作码在 [compiler/src/opcodes.rs](compiler/src/opcodes.rs)，板级原生函数在
-[compiler/src/native_spec.rs](compiler/src/native_spec.rs)，内建与错误码在运行时 C 侧。
+[compiler/src/native_spec.rs](compiler/src/native_spec.rs)（含每张表**哪块板支持、硬边界是什么**），
+内建与错误码在运行时 C 侧。能力矩阵见 [docs/能力矩阵.md](docs/能力矩阵.md)：主机 / F103 / C3 三列，
+标出每块板登记了哪些表、引脚范围、位宽与缓冲区上限；`tools/test-caps.ps1` 还会拿它和
+三块板的 `jm_native_register` 次数、原生表头的 `ENTRY_COUNT` 对一遍，防止板级偷偷多登记。
 
 ### 2.4 调试信息（JM10）
 
@@ -485,6 +491,7 @@ docs/                      路径图、字节码规格、原生函数表、调�
 | [tools/test-errors.ps1](tools/test-errors.ps1) | 错误码回归（104/104） |
 | [tools/test-lsp.js](tools/test-lsp.js) | 语言服务器回归（诊断/补全/定义/格式化/退出，9/9，需 node） |
 | [tools/test-native-import.ps1](tools/test-native-import.ps1) | 原生导入回归（引脚 / ADC / 定时器 / 队列 / 信号量 / 外部中断各三类错误 + 任务 + 正确用例，37/37） |
+| [tools/test-caps.ps1](tools/test-caps.ps1) | 能力矩阵回归（JSON 结构 / 三块板 `jm_native_register` 次数 / 表头 `ENTRY_COUNT` / 语言卡模块 / Markdown 一致 / `--check-caps`，8/8） |
 | [tools/test-packages.ps1](tools/test-packages.ps1) | 包用例回归（单包/双包/菱形/离线/预算/跨包类型/公开私有/标准库源码包（集合、JSON、数学、随机、格式化、断言库、校验、日期、环形缓冲）/包内多文件/接口/签名/包站/嵌套跨包，130/130） |
 | [tools/test-debug.ps1](tools/test-debug.ps1) | 调试表回归（双向查询/跨函数/跨包/剥离/损坏/旧文件，54/54） |
 | [tools/test-arduino.ps1](tools/test-arduino.ps1) | Arduino 库验收（生成库 + Arduino 兼容桩编译/运行，14/14） |

@@ -1593,6 +1593,22 @@ pub fn render_markdown() -> Result<String, String> {
             "### 模块 `{}`（原生表 `{}`）\n\n",
             mod_spec.name, mod_spec.table
         ));
+        // LI072：支持哪些板直接来自能力矩阵，避免「语言卡说支持、板上没登记」。
+        let boards: Vec<&str> = mod_spec
+            .support
+            .iter()
+            .map(|s| {
+                native_spec::BOARDS
+                    .iter()
+                    .find(|b| b.id == s.board)
+                    .map(|b| b.name)
+                    .unwrap_or(s.board)
+            })
+            .collect();
+        m.push_str(&format!(
+            "支持：{}。各板的引脚范围/位宽/缓冲区上限见 [能力矩阵](能力矩阵.md)。\n\n",
+            boards.join("、")
+        ));
         m.push_str("| 函数 | 参数个数 | 说明 |\n|---|---|---|\n");
         for e in mod_spec.entries {
             let arity = if e.min_args == e.max_args {
@@ -1604,7 +1620,7 @@ pub fn render_markdown() -> Result<String, String> {
         }
         m.push('\n');
     }
-    m.push_str("单一事实来源：`compiler/src/native_spec.rs`。`micc --emit-native-header` 生成 `runtime/include/jm_native_table.h`，板级与主机端口都展开同一份头；`micc --check-native` 在构建里比对，防止只改一侧。运行期仍由 `jm_native_register` 按名字绑定。\n\n");
+    m.push_str("单一事实来源：`compiler/src/native_spec.rs`。`micc --emit-native-header` 生成 `runtime/include/jm_native_table.h`，板级与主机端口都展开同一份头；`micc --check-native` 在构建里比对，防止只改一侧。运行期仍由 `jm_native_register` 按名字绑定。能力矩阵（哪块板支持哪张表、硬边界）由同一份规格的 `support` 生成：`micc --emit-caps` 写 [能力矩阵](能力矩阵.md) 与 `spec/capabilities.json`，`micc --check-caps` 防漂移。\n\n");
 
     m.push_str("## 语言层任务（绿色）\n\n");
     m.push_str("`导入 任务` 后启动的是 VM 内部的协作式子任务，不走原生表：根任务之外最多 3 个子任务，按槽轮转，不抢占、无优先级。子任务值栈 96 槽、调用帧 24，**`尝试` 最多 4 层**（第 5 层报 E028）；根任务仍是 512 槽 / 32 帧 / 8 层。`删除(句柄)` 可取消未在运行的任务；子任务退出或删除后句柄/槽位暂不回收，`创建` 第 4 次报 E038。\n\n");

@@ -48,14 +48,54 @@ pub struct NativeModuleSpec {
     pub table: &'static str,
     /// 生成头文件里宏的前缀，例如 `F103_NATIVE`。
     pub c_prefix: &'static str,
+    /// 哪些板支持这张表，以及各自的硬边界（引脚范围/位宽/缓冲区上限）。
+    /// LI072：能力矩阵的唯一事实来源，`micc --caps` 与 `--check-caps` 都读这里。
+    pub support: &'static [BoardSupport],
     pub entries: &'static [NativeEntrySpec],
 }
+
+/// 一块板在上层眼里的身份。`id` 同时是 `--caps` 的列名与 JSON 字段值。
+pub struct BoardSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub note: &'static str,
+}
+
+/// 某块板对某个模块的支持情况；`limits` 写硬边界，没有限制就写主要语义。
+pub struct BoardSupport {
+    pub board: &'static str,
+    pub limits: &'static str,
+}
+
+/// 能力矩阵里的三块板。新增板时只改这里 + 各模块的 `support`。
+pub const BOARDS: &[BoardSpec] = &[
+    BoardSpec {
+        id: "host",
+        name: "主机（jmrun）",
+        note: "开发机上的宿主端口：同名替身表，用于不插板跑同一份 .jsh。",
+    },
+    BoardSpec {
+        id: "f103",
+        name: "STM32F103C8T6",
+        note: "Cortex-M3，64 KB Flash / 20 KB SRAM，JMK 协作式内核。",
+    },
+    BoardSpec {
+        id: "esp32c3",
+        name: "ESP32-C3",
+        note: "RISC-V 单核，FreeRTOS，Wi-Fi / BLE / OTA 与 LittleFS。",
+    },
+];
 
 pub const MODULES: &[NativeModuleSpec] = &[
     NativeModuleSpec {
         name: "引脚",
         table: "f103_board",
         c_prefix: "F103_NATIVE",
+        support: &[
+            BoardSupport { board: "host", limits: "引脚 0–47 替身：写记电平，读回最后一次写入值" },
+            BoardSupport { board: "f103", limits: "引脚 0–47（PA/PB/PC 各 16 脚）；首次写配成推挽 2 MHz，无内部上拉" },
+            BoardSupport { board: "esp32c3", limits: "引脚 0–21（11–17 是片内 Flash）；首次写配成输入输出" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "引脚写",
@@ -98,6 +138,11 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "ADC",
         table: "f103_adc",
         c_prefix: "F103_ADC",
+        support: &[
+            BoardSupport { board: "host", limits: "通道 0–7；返回 8 点模拟波形" },
+            BoardSupport { board: "f103", limits: "通道 0–7（PA0–PA7）；12 位，参考 VDDA" },
+            BoardSupport { board: "esp32c3", limits: "通道 0–4（GPIO0–GPIO4）；12 位、12 dB 衰减" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "ADC初始化",
@@ -119,6 +164,11 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "定时器",
         table: "f103_timer",
         c_prefix: "F103_TIMER",
+        support: &[
+            BoardSupport { board: "host", limits: "计数按真实毫秒差（16 位回绕）；PWM 只校验参数" },
+            BoardSupport { board: "f103", limits: "计数 0–65535 ms（65.5 s 回绕）；PWM 引脚 22–25、1–10000 Hz、0–1000‰" },
+            BoardSupport { board: "esp32c3", limits: "计数为微秒（32 位、约 71.6 分钟回绕）；PWM 任意 GPIO、10 位" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "定时器初始化",
@@ -168,6 +218,10 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "队列",
         table: "ipc_queue",
         c_prefix: "JM_QUEUE",
+        support: &[
+            BoardSupport { board: "host", limits: "槽数 1–8；项固定 32 位整数；超时 0–60000 ms" },
+            BoardSupport { board: "f103", limits: "槽数 1–8；项固定 32 位整数；超时 0–60000 ms" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "队列创建",
@@ -210,6 +264,10 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "信号量",
         table: "ipc_sem",
         c_prefix: "JM_SEM",
+        support: &[
+            BoardSupport { board: "host", limits: "初值与上限 0–255；等待超时 0–60000 ms" },
+            BoardSupport { board: "f103", limits: "初值与上限 0–255；等待超时 0–60000 ms" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "信号量创建",
@@ -238,6 +296,10 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "外部中断",
         table: "f103_exti",
         c_prefix: "JM_IRQ",
+        support: &[
+            BoardSupport { board: "host", limits: "引脚 0–47，软件模拟投递" },
+            BoardSupport { board: "f103", limits: "引脚 0–47；EXTI 线 = 引脚 % 16" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "中断绑定",
@@ -273,6 +335,11 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "总线",
         table: "f103_bus",
         c_prefix: "F103_BUS",
+        support: &[
+            BoardSupport { board: "host", limits: "I2C 探测 0x3C 为真；SPI 回环" },
+            BoardSupport { board: "f103", limits: "I2C 10–400 kHz；SPI1 分频 2–256" },
+            BoardSupport { board: "esp32c3", limits: "硬件 I2C（内部上拉可选）；SPI2 分频 2–256" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "I2C初始化",
@@ -329,6 +396,10 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "网络",
         table: "esp32c3_net",
         c_prefix: "ESP32C3_NET",
+        support: &[
+            BoardSupport { board: "host", limits: "替身：2 个固定热点、192.0.2.10、固定正文 32 B" },
+            BoardSupport { board: "esp32c3", limits: "只支持 2.4G；HTTP 正文 1–512 B；扫描超时 1000–60000 ms" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "网络扫描",
@@ -399,6 +470,9 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "蓝牙",
         table: "esp32c3_ble",
         c_prefix: "ESP32C3_BLE",
+        support: &[
+            BoardSupport { board: "esp32c3", limits: "设备名 1–20 B；特征读写 1–180 B；配对密码 0–999999" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "蓝牙启动",
@@ -469,6 +543,9 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "系统",
         table: "esp32c3_sys",
         c_prefix: "ESP32C3_SYS",
+        support: &[
+            BoardSupport { board: "esp32c3", limits: "延时 0–60000 ms；light sleep 1–60000 ms；deep sleep 0–3600 s；深睡唤醒脚仅 GPIO0–5" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "延时毫秒",
@@ -532,6 +609,11 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "时间",
         table: "esp32c3_time",
         c_prefix: "ESP32C3_TIME",
+        support: &[
+            BoardSupport { board: "host", limits: "软件计时（编译时刻 + 开机时长），不做 SNTP" },
+            BoardSupport { board: "f103", limits: "软件计时（编译时刻 + 开机时长），不做 SNTP" },
+            BoardSupport { board: "esp32c3", limits: "SNTP 对时；时区 -12..14；超时 1000–30000 ms" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "时间设置",
@@ -567,6 +649,10 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "文件",
         table: "esp32c3_fs",
         c_prefix: "ESP32C3_FS",
+        support: &[
+            BoardSupport { board: "host", limits: "build/hostfs 同语义（真实文件）" },
+            BoardSupport { board: "esp32c3", limits: "LittleFS 64 KB；读 ≤2048 B、写 ≤1024 B；路径 ≤60 B" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "文件读",
@@ -616,6 +702,9 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "消息",
         table: "esp32c3_mqtt",
         c_prefix: "ESP32C3_MQTT",
+        support: &[
+            BoardSupport { board: "esp32c3", limits: "主题 1–63 B；正文 ≤256 B；接收超时 0–60000 ms" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "消息连接",
@@ -665,6 +754,10 @@ pub const MODULES: &[NativeModuleSpec] = &[
         name: "升级",
         table: "esp32c3_ota",
         c_prefix: "ESP32C3_OTA",
+        support: &[
+            BoardSupport { board: "host", limits: "替身：槽号 0、升级返回 0、升级重启不重启" },
+            BoardSupport { board: "esp32c3", limits: "双 OTA 槽（各 0x1F0000）；http/https 镜像" },
+        ],
         entries: &[
             NativeEntrySpec {
                 name: "升级网址",

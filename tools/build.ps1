@@ -23,6 +23,8 @@ try {
     Write-Host "== 2/7 校验原生表头（与 compiler/src/native_spec.rs 同源）"
     & $micc --check-native
     if ($LASTEXITCODE -ne 0) { throw "原生表头与规格不一致" }
+    & $micc --check-caps
+    if ($LASTEXITCODE -ne 0) { throw "能力矩阵与规格不一致（跑 micc --emit-caps）" }
 
     Write-Host "== 3/7 生成操作码头文件"
     $header = & $micc --emit-header | Out-String
@@ -109,6 +111,8 @@ try {
         }
         & (Join-Path $PSScriptRoot "test-native-import.ps1")
         if ($LASTEXITCODE -ne 0) { throw "原生导入回归失败" }
+        & (Join-Path $PSScriptRoot "test-caps.ps1")
+        if ($LASTEXITCODE -ne 0) { throw "能力矩阵回归失败" }
         & (Join-Path $PSScriptRoot "test-fs.ps1")
         if ($LASTEXITCODE -ne 0) { throw "文件表回归失败" }
         & (Join-Path $PSScriptRoot "test-time.ps1")
