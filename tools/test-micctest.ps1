@@ -35,10 +35,10 @@ try {
         return @{ code = $LASTEXITCODE; out = $out }
     }
 
-    # 仓库自带用例目录（含三个 `标准库/断言库` 的包用例）
+    # 仓库自带用例目录（含六个包用例：断言库 ×3、校验、日期、环形缓冲）
     $r = Run-Test @("--jmrun", $jmrun)
     Check "tests/cases 默认目录全部通过" `
-        (($r.code -eq 0) -and $r.out.Contains("通过 9") -and $r.out.Contains("[通过]")) $r.out
+        (($r.code -eq 0) -and $r.out.Contains("通过 12") -and $r.out.Contains("[通过]")) $r.out
 
     # 临时正/负用例
     $okDir = Join-Path $sandbox "正常"

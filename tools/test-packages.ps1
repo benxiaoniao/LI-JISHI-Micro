@@ -911,6 +911,30 @@ JSON = { 路径 = "$jsonPath", 版本 = "^0.1.0" }
         ($installOk -and ($r.code -eq 0) -and ($out -eq "720 81`n21 12`n真 假")) `
         ($io + $r.out + "`n实际输出：" + $out)
 
+    # ---------- 17b-4. 标准库/日期 · 校验 · 环形缓冲 源码包（LI070） ----------
+    $extApp = Join-Path $root "examples/packages/标准库扩展"
+    $extJmb = Join-Path $sandbox "标准库扩展示例.jmb"
+    $o = (& $micc pack --目录 $extApp -o $extJmb 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    $out = Run-Jmb $extJmb
+    $expectExt = @(
+        "== 校验 ==",
+        "CRC16(123456789): 19255 4B37",
+        "砾 的校验和/异或: 69 249",
+        "== 日期 ==",
+        "起点: [2026, 2, 28, 8, 30, 0] 周六",
+        "加一天: 2026-03-01 周日",
+        "到年末: 306 天",
+        "== 环形缓冲 ==",
+        "压入 1 挤掉 空",
+        "压入 2 挤掉 空",
+        "压入 3 挤掉 空",
+        "压入 4 挤掉 1",
+        "压入 5 挤掉 2",
+        "现有: 3 4 5 空"
+    ) -join "`n"
+    Check "标准库/日期·校验·环形缓冲：示例包打包并运行" (($code -eq 0) -and ($out -eq $expectExt)) ($o + "`n实际输出：" + $out)
+
     # ---------- 17c. 包内多文件模块（LI036） ----------
     $multiApp = Join-Path $root "examples/packages/多文件应用"
     $multiJmb = Join-Path $sandbox "多文件示例.jmb"
