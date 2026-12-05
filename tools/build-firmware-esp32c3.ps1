@@ -22,7 +22,14 @@ param(
     [switch]$Flash,
     [string]$Port = "COM6",
     # 额外传给 micc 的参数（如 -MiccArgs --no-super），用于 A/B 对照实验
-    [string[]]$MiccArgs = @()
+    [string[]]$MiccArgs = @(),
+    # LI069 诊断/取证构建：
+    #   -StackDiag   记录并打印 VM 值栈峰值（热路径多一次比较，默认关）
+    #   -FaultStack  注入任务栈溢出（小栈任务写穿栈底，验证金丝雀钩子）
+    #   -FaultWdt    注入看门狗超时（主任务不喂狗，验证复位原因上报）
+    [switch]$StackDiag,
+    [switch]$FaultStack,
+    [switch]$FaultWdt
 )
 
 $ErrorActionPreference = "Stop"
@@ -102,7 +109,7 @@ try {
     $build = Join-Path $Stage "build/idf"
     $blob = Join-Path $Stage "blob/jm_blob.c"
 
-    & idf.py -C $proj -B $build -D "JISHI_BLOB_C=$blob" -D "IDF_CCACHE_ENABLE=OFF" -D ("JM_OTA_NO_CONFIRM=" + $(if ($NoConfirm) { "1" } else { "0" })) build
+    & idf.py -C $proj -B $build -D "JISHI_BLOB_C=$blob" -D "IDF_CCACHE_ENABLE=OFF" -D ("JM_OTA_NO_CONFIRM=" + $(if ($NoConfirm) { "1" } else { "0" })) -D ("JM_STACK_DIAG=" + $(if ($StackDiag) { "1" } else { "0" })) -D ("JM_FAULT_STACK=" + $(if ($FaultStack) { "1" } else { "0" })) -D ("JM_FAULT_WDT=" + $(if ($FaultWdt) { "1" } else { "0" })) build
     if ($LASTEXITCODE -ne 0) { throw "idf.py 构建失败" }
 
     foreach ($name in @("jishi_esp32c3.bin", "jishi_esp32c3.elf", "jishi_esp32c3.map")) {

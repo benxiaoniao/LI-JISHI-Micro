@@ -52,6 +52,20 @@ if(JM_OTA_NO_CONFIRM)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE JM_OTA_NO_CONFIRM=1)
 endif()
 
+# LI069 可靠性观测：记录并打印 VM 值栈峰值（热路径多一次比较，默认关）。
+if(JM_STACK_DIAG)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE JM_STACK_WATERMARK=1)
+endif()
+# LI069 故障注入（只在取证构建里打开）：
+#   JM_FAULT_STACK  起一个小栈任务并写穿它，验证金丝雀检测与重启
+#   JM_FAULT_WDT    把主任务挂到看门狗上再不喂狗，验证复位原因
+if(JM_FAULT_STACK)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE JM_FAULT_STACK=1)
+endif()
+if(JM_FAULT_WDT)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE JM_FAULT_WDT=1)
+endif()
+
 # ESP-IDF 默认给每个组件加 -fno-jump-tables -fno-tree-switch-conversion。
 # 解释器 jm_execute 的 switch 有 100 多个分支，关掉跳转表后会退化成比较树，
 # 每条字节码都多付出十几次比较与分支。这里只对本组件（运行时 + 板级端口）

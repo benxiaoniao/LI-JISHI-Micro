@@ -17,6 +17,10 @@ CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
 # 1 kHz 节拍，和 JMK 的 1 ms 时基对齐。
 CONFIG_FREERTOS_HZ=1000
 
+# LI069 可靠性：上下文切换时检查任务栈末尾的金丝雀字，
+# 栈写穿时由 vApplicationStackOverflowHook（esp32c3_port.c）打印任务名并重启。
+CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y
+
 # SNTP 对时（LI059）：留两个服务器位（ntp.aliyun.com / pool.ntp.org）。
 CONFIG_LWIP_SNTP_MAX_SERVERS=2
 

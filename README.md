@@ -175,6 +175,14 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
   MQTT + TLS 让镜像比 LI048 的 1 462 640 B 增加约 196 KB，OTA（esp_https_ota）再加约 49 KB；
   LI053/LI054 把解释器热点搬进 IRAM 并重写分派（`.iram0.text` 146 482 B），换回三个基准负载 1.4× 左右；
   LI058 接 LittleFS（`storage` 64 KB）后为 **1 773 312 B（87.29%）/ 82 172 B**，应用分区仍余 258 304 B。
+- 运行时可靠性（LI069）：启动横幅打印**复位原因**（中文 + 原始码，共 16 种），`app_main` 每次跑完打印
+  **任务栈余量**（<512 B 追加告警）；`-StackDiag` 构建额外打印 VM **值栈峰值**（`jm_stack_hw`，≥90% 告警），
+  `-FaultStack` / `-FaultWdt` 是故障注入开关（默认全关，正常固件不编入，CI 只做编译覆盖）。
+  任务栈溢出由 FreeRTOS 金丝雀 + `vApplicationStackOverflowHook` 兜底，C3 上实际先由芯片**硬件栈保护**命中
+  （`Stack protection fault`，日志带任务名）→ panic 复位、下一轮横幅报 `异常/panic（4）`；
+  看门狗 1 s 不喂狗 → `Aborting` → 横幅报 `任务看门狗（6）`。代价 **Flash +64 B（1 783 664 B，87.80%）、
+  静态 RAM 0 B（82 412 B）**。
+  三类故障的上板日志见 [docs/verification/2026-12-05-li069-reliability.txt](docs/verification/2026-12-05-li069-reliability.txt)。
 - 构建脚本会把源码镜像到纯 ASCII 暂存目录再编译：riscv32-esp-elf-gcc 在 Windows 上不接受含中文的绝对路径
   （命令行和 `.ninja_deps`/`.rsp` 都一样），ccache 也会因此崩，脚本已关掉 ccache。
 - 产物：`build\esp32c3\jishi_esp32c3.bin`（应用）、`jishi_esp32c3.elf/.map`、`bootloader.bin`、`partition-table.bin`；

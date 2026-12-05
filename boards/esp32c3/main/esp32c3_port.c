@@ -2,6 +2,8 @@
 #include <string.h>
 
 #include "esp_private/esp_clk.h"
+#include "esp_rom_sys.h"
+#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "driver/gpio.h"
@@ -150,3 +152,18 @@ void jm_port_yield(void)
 {
     taskYIELD();
 }
+
+/* LI069：FreeRTOS 栈写穿钩子（sdkconfig 里开了金丝雀检查）。
+ * 这里已经处在调度器上下文，不能调用带阻塞的 FreeRTOS API：
+ * 直接写控制台 → 忙等让 USB 把字发出去 → 软复位，横幅会带出复位原因。 */
+#if CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
+{
+    (void)xTask;
+    port_log("\r\n[致命] 任务栈溢出：");
+    port_log(pcTaskName != NULL ? pcTaskName : "?");
+    port_log("\r\n");
+    esp_rom_delay_us(200000u);
+    esp_restart();
+}
+#endif

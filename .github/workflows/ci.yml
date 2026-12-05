@@ -163,6 +163,16 @@ jobs:
             build/esp32c3/size-report.json
           if-no-files-found: warn
 
+      # LI069：诊断 / 故障注入开关也要能编译（只验开关与钩子，不烧录）。
+      # 放在上传之后，最后一段再把默认固件重建回来，保证产物与上传一致。
+      - name: 诊断 / 故障注入构建（不烧录）
+        shell: pwsh
+        run: |
+          ./tools/build-firmware-esp32c3.ps1 -Example board\故障_值栈 -StackDiag -IdfPath $env:IDF_PATH
+          ./tools/build-firmware-esp32c3.ps1 -FaultStack -IdfPath $env:IDF_PATH
+          ./tools/build-firmware-esp32c3.ps1 -FaultWdt -IdfPath $env:IDF_PATH
+          ./tools/build-firmware-esp32c3.ps1 -Example board\外设自检 -IdfPath $env:IDF_PATH
+
 
   packages:
     name: 打包回归（独立 job）

@@ -1,0 +1,182 @@
+# LI069 验证：运行时可靠性（栈溢出 / 值栈水位 / 看门狗 / 复位原因）— 2026-12-05
+
+配套：`docs/路径图.md` LI069；`boards/esp32c3/main/main.c`、`esp32c3_port.c`、
+`boards/esp32c3/sdkconfig.defaults`、`tools/build-firmware-esp32c3.ps1`。
+
+本轮做了什么（全部只动板级与运行时端口，**不改 JMB / 操作码 / ABI**）：
+
+1. **复位原因进横幅**：`app_main` 开头用 `esp_reset_reason()` 打印中文原因 + 原始数字。
+2. **任务栈溢出检测**：`CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y`（上下文切换时校验栈底
+   4 个字）+ `vApplicationStackOverflowHook`（打印任务名 → 200 ms 延时让 USB 发完 → 软复位）。
+   C3 另有一层芯片自带的 `CONFIG_ESP_SYSTEM_HW_STACK_GUARD=y`（RISC-V 硬件栈保护）。
+3. **VM 值栈水位**：`JM_STACK_WATERMARK=1`（`-StackDiag`）时把 `jm_stack_hw` 打到串口，
+   ≥90% 追加一行告警；`app_main` 每次跑完都打印任务栈余量（`uxTaskGetStackHighWaterMark`）。
+4. **故障注入开关**（构建参数，默认全关，不进正常固件）：`-FaultStack`、`-FaultWdt`。
+
+复现命令（板子接 COM6）：
+
+```
+powershell -File tools\build-firmware-esp32c3.ps1 -Example "board\故障_值栈" -StackDiag -Flash -Port COM6
+powershell -File tools\build-firmware-esp32c3.ps1 -FaultStack -Flash -Port COM6
+powershell -File tools\build-firmware-esp32c3.ps1 -FaultWdt   -Flash -Port COM6
+powershell -File build\li067-capture.ps1 -Port COM6 -Baud 115200 -Seconds 15 -Out build\uart\li069-*.log
+```
+
+## 0. 正常启动（默认固件）
+
+`tools\build-firmware-esp32c3.ps1 -Flash -Port COM6` 后 RTS 复位（`build\uart\li069-normal.log`）：
+
+```
+砾（LI）运行时 · ESP32-C3（骨架）
+复位原因: USB（11）
+系统时钟: 160000000 Hz
+内嵌程序: 132 字节
+运行分区: ota_0
+[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级 / 文件 / 时间
+
+[砾] 开始执行
+你好，世界！
+基石 微 3
+
+[砾] 程序正常结束
+[砾] 任务栈剩余: 2168 字节
+```
+
+esptool 的 RTS 复位被 IDF 报成 `USB_UART_CHIP_RESET`，对应 `ESP_RST_USB=11`，横幅显示
+`USB（11）`——复位原因的映射与 `esp_system.h` 的枚举一致。
+
+## 1. 值栈越界（`-StackDiag`，`examples/board/故障_值栈.jsh`）
+
+255 项字典字面量要压 510 个槽，叠加两个前置实参与被调用的 `打印`，超过 `JM_STACK_SLOTS=512`。
+宿主与板上同一份字节码：
+
+```
+$ .\build\jmrun.exe build\li069-vstack.jmb
+错误[E001] 值栈溢出（代码 0 偏移 1024）
+于 examples/board/故障_值栈.jsh:4
+```
+
+C3 串口（`build\uart\li069-vstack.log`）：
+
+```
+砾（LI）运行时 · ESP32-C3（骨架）
+复位原因: 未知
+系统时钟: 160000000 Hz
+内嵌程序: 3114 字节
+运行分区: ota_0
+[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级 / 文件 / 时间
+
+[砾] 开始执行
+
+[砾] 运行失败: 错误[E001] 值栈溢出（代码 0 偏移 1025）
+[砾] 任务栈剩余: 2152 字节
+[砾] 值栈峰值: 512 槽 / 512（100%）
+[告警] 值栈水位 100%（≥90%），已经贴近上限
+```
+
+- 栈越界被 VM 拦下（E001），**没有跑飞、没有复位**，程序正常走到「运行失败」分支；
+- 偏移 1025 与宿主的 1024 差 1，是 C3 上 `打印` 多一个实参槽（`jm_vm.c` 的压栈顺序与宿主一致，
+  差值是「被调用值先入栈」的计数口径），两者同为「第一次越界」的同一位置；
+- 复位原因 `未知` 是 esptool 下载后首次启动的映射（`ESP_RST_UNKNOWN=0`），不是错误。
+
+## 2. 任务栈溢出（`-FaultStack`）
+
+注入：`xTaskCreate("故障栈", 768 字节)` + 8 层递归，每层 `volatile unsigned char buf[96]`。
+
+C3 串口（`build\uart\li069-stack.log`）：
+
+```
+砾（LI）运行时 · ESP32-C3（骨架）
+复位原因: USB（11）
+系统时钟: 160000000 Hz
+内嵌程序: 132 字节
+运行分区: ota_0
+[注入] Guru Meditation Error: Core  0 panic'ed (Stack protection fault).
+
+Detected in task "故障栈" at 0x4200add8
+Stack pointer: 0x3fcbca20
+Stack bounds: 0x3fcbcbec - 0x3fcbcee0
+
+Core  0 register dump:
+ ......
+```
+
+复位后下一轮横幅：
+
+```
+砾（LI）运行时 · ESP32-C3（骨架）
+复位原因: 异常/panic（4）
+系统时钟: 160000000 Hz
+```
+
+**实测结论**：C3 上栈写穿由**芯片硬件栈保护**先命中（`Stack protection fault`，日志直接给出
+任务名 `故障栈` 与栈边界），随后 panic 复位，下一轮横幅把原因报成 `异常/panic（4）`。
+FreeRTOS 的金丝雀检查发生在**上下文切换**，比硬件保护晚一步，所以本板上钩子行不会出现——
+钩子保留为「关掉硬件保护 / 其它芯片」时的兜底路径（见第 4 节对照实验）。
+
+## 3. 看门狗复位（`-FaultWdt`）
+
+注入：主任务 `esp_task_wdt_add(NULL)` 后忙等，`trigger_panic=true`、超时 1000 ms。
+
+C3 串口（`build\uart\li069-wdt.log`）：
+
+```
+内嵌程序: 132 字节
+运行分区: ota_0
+[注入] 看门狗：主任务 1 秒不喂狗
+E (1177) task_wdt: Task watchdog got triggered. The following tasks/users did not reset the watchdog in time:
+E (1177) task_wdt:  - main (CPU 0)
+E (1177) task_wdt: Tasks currently running:
+E (1177) task_wdt: CPU 0: main
+E (1177) task_wdt: Aborting.
+```
+
+复位后横幅：
+
+```
+复位原因: 任务看门狗（6）
+[注入] 看门狗：主任务 1 秒不喂狗
+```
+
+- 触发时间稳定在 **1176–1178 ms**（配置 1000 ms + 任务订阅/启动开销），连续 15 秒内每轮一致；
+- 复位原因正确区分了 `任务看门狗（6）` 与上一节的 `异常/panic（4）`，说明横幅能用于现场归因。
+
+## 4. 对照实验：关掉硬件栈保护后（一次性，未入库）
+
+把暂存目录 `sdkconfig` 的 `CONFIG_ESP_SYSTEM_HW_STACK_GUARD` 改成 `n` 重烧同一份 `-FaultStack`
+固件（`build\uart\li069-stack-nohwguard.log`）：
+
+```
+复位原因: 异常/panic（4）
+[注入] 任务栈溢出：768 字节小栈 + 8 层递归
+[原生] 网络 / 消息 / 蓝牙 / 系统 / 引脚 / ADC / 定时器 / 总线 / 升级 / 文件 / 时间
+Guru Meditation Error: Core  0 panic'ed (Load access fault). Exception was unhandled.
+```
+
+没有硬件保护时，8 层 × 96 B 的递归直接踩到栈底之外、先触发非法访问（Load access fault），
+金丝雀检查（要等到 `vTaskDelay` 引起的上下文切换）仍然轮不到。**结论**：
+在 ESP32-C3 上「栈溢出→可归因的日志与复位」只能靠硬件栈保护这一层，
+`vApplicationStackOverflowHook` 在这块板上是兜底而非主路径，属预期行为，不额外做软件栈平移检测。
+实验后已把暂存 `sdkconfig` 改回 `y`，仓库里 `sdkconfig.defaults` 未受影响。
+
+## 5. 目标板代价
+
+- 正常固件（`你好`，`examples/你好.jsh`）：`tools/size-report.ps1 -Board esp32c3` 实测
+  **Flash 1 783 664 B / 2 031 616 B（87.80%，余 247 952 B）**、**静态 RAM 82 412 B**。
+  同示例对照 LI067 的 1 783 600 B，净增 **+64 B**（横幅字符串 + 水位打印 + 86 B 的金丝雀钩子，
+  部分被链接器回收/对齐抵消）；静态 RAM 与 LI060/LI067 的 82 412 B **完全一致（+0 B）**，
+  `.iram0.text` 150 094 B 未变。
+- `JM_STACK_WATERMARK` 只在 `-StackDiag` 构建里打开，热路径多一次比较；正常固件不编入。
+- F103 侧**本轮不动**：F103 的 JMK 没有栈金丝雀，也没有 `esp_reset_reason()` 级别的事件源；
+  本轮没有 F103 上板条件，按「不写没验证的代码」处理，等 F103 接回来再做（记在路径图）。
+
+## 6. 未覆盖
+
+- F103（Cortex-M3）的栈溢出与复位原因上报未实现、未取证。
+- `-StackDiag` 的水位告警只在故障注入程序上验过 100%，正常示例的水位（如 `类` 的峰值）未逐个记录。
+- 硬件栈保护的对照实验是**一次性手工改暂存 sdkconfig**，没有做成构建参数；
+  CI 只做编译覆盖（默认 + 三个注入开关的组合），不烧录。
+- **顺带发现、本轮未修**：`micc` 对深嵌套表达式没有递归深度上限，600 层括号加法会让编译器自身
+  栈溢出（`thread 'main' has overflowed its stack`），只打印 Rust 默认 panic 而不是干净的错误码。
+  本轮的值栈越界改用「255 项字典字面量」构造，绕开了这条路径；修复（解析/代码生成加深度上限 +
+  明确 E 码 + 回归用例）记为后续事项。
