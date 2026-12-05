@@ -113,6 +113,10 @@ static const char *EXPECTED_NAMES[] = {
     /* f103_bus */
     "I2C初始化", "I2C写", "I2C写块", "I2C探测",
     "SPI初始化", "SPI收发", "SPI写块",
+    /* esp32c3_net / esp32c3_ota（LI071 主机替身） */
+    "网络扫描", "热点名称", "热点信号", "网络连接", "网络状态", "网络地址",
+    "网络获取", "网络请求", "网络断开",
+    "升级网址", "升级确认", "升级回滚", "升级分区", "升级重启",
 };
 
 int main(void)
@@ -133,7 +137,7 @@ int main(void)
             all_bound = 0;
         }
     }
-    check("32 个原生名字全部可绑定", all_bound);
+    check("46 个原生名字全部可绑定", all_bound);
     check("未知名字绑定返回 0",
           jm_native_bind_name(&jm_state, 0, "不存在的原生函数") == 0);
 
@@ -315,6 +319,15 @@ int main(void)
                 (JmValue[]){jm_value_int(0)}, 1, 0);
     expect_bool("清理队列 = 真", "队列销毁",
                 (JmValue[]){jm_value_int(queue_handle)}, 1, 1);
+
+    /* ---------- 网络 / 升级主机替身（LI071） ---------- */
+    expect_int("网络扫描(3000) = 2 个替身热点", "网络扫描",
+               (JmValue[]){jm_value_int(3000)}, 1, 2);
+    expect_err("网络扫描 超时 10：E030", "网络扫描",
+               (JmValue[]){jm_value_int(10)}, 1, JM_NE_PARAM, "扫描超时");
+    expect_bool("网络状态 未连接 = 假", "网络状态", NULL, 0, 0);
+    expect_int("升级分区 替身 = 0", "升级分区", NULL, 0, 0);
+    expect_nil("升级重启 替身 = 空（不重启）", "升级重启", NULL, 0);
 
     if (g_fail != 0) {
         printf("native 表运行期主机回归失败：%d 项\n", g_fail);

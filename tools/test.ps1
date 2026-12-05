@@ -39,6 +39,37 @@ try {
             $fail++
         }
     }
+    # ---------- LI071：教程六个示例（每个教程目录是一个包，pack 后跑） ----------
+    Get-ChildItem "教程" -Directory -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+        $total++
+        $name = $_.Name
+        $jmb = "build/教程-" + $name + ".jmb"
+        $o = (& $micc pack --目录 $_.FullName -o $jmb 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host ("[编译失败] 教程/" + $name)
+            Write-Host $o
+            $fail++
+            return
+        }
+        $actual = ((& $jmrun $jmb 2>&1 | Out-String).TrimEnd() -replace "`r`n", "`n")
+        $gold = "tests/expected/教程-" + $name + ".txt"
+        if (-not (Test-Path $gold)) {
+            Write-Host ("[缺少基准] 教程/" + $name + " —— 把实际输出存进 " + $gold)
+            $fail++
+            return
+        }
+        $want = ((Get-Content $gold -Raw -Encoding UTF8).TrimEnd() -replace "`r`n", "`n")
+        if ($actual -eq $want) {
+            Write-Host ("[通过] 教程/" + $name)
+        } else {
+            Write-Host ("[不通过] 教程/" + $name)
+            Write-Host "--- 期望 ---"
+            Write-Host $want
+            Write-Host "--- 实际 ---"
+            Write-Host $actual
+            $fail++
+        }
+    }
     # ---------- LI065：超指令默认开启，--no-super 关闭后仍与基准逐字一致 ----------
     foreach ($name in @("循环", "类")) {
         $src = "examples/" + $name + ".jsh"

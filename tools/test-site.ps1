@@ -90,9 +90,49 @@ $copied = @(Get-ChildItem $site -Recurse -File | Where-Object { ($_.Name -ne ".n
 Check "不复制包内容（站点里只有 .html / .json / .nojekyll）" ($copied.Count -eq 0) `
     (($copied | ForEach-Object { $_.FullName }) -join "`n")
 
+Write-Host "== LI071：教程六包发布后进站点（包页 + 文档页）"
+$tutorials = @(
+    @{ d = "01-点灯"; n = "点灯" },
+    @{ d = "02-按键"; n = "按键" },
+    @{ d = "03-串口"; n = "串口" },
+    @{ d = "04-定时"; n = "定时" },
+    @{ d = "05-联网"; n = "联网" },
+    @{ d = "06-空中升级"; n = "空中升级" }
+)
+$tRepo = Join-Path $sandbox "教程仓库"
+New-Item -ItemType Directory -Force -Path $tRepo | Out-Null
+foreach ($t in $tutorials) {
+    $src = Join-Path $root ("教程/" + $t.d)
+    & $micc publish --目录 $src --仓库 $tRepo | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw ("publish 教程失败：" + $t.d) }
+}
+$tIdx = Join-Path $tRepo "砾索引.toml"
+$tSite = Join-Path $sandbox "教程站"
+$tOut = (& $micc site --索引 $tIdx --出 $tSite 2>&1 | Out-String)
+Check "教程：六个包发布后生成站点（6 条 / 6 个包）" `
+    (($LASTEXITCODE -eq 0) -and ($tOut -match "6 条（6 个包）")) $tOut
+
+$missingPages = @()
+$missingDocs = @()
+foreach ($t in $tutorials) {
+    $page = Join-Path $tSite ("pkg/" + $t.n + "/index.html")
+    if (-not (Test-Path $page)) { $missingPages += $t.n; continue }
+    $docTarget = $null
+    foreach ($m in [regex]::Matches((Get-Content $page -Raw -Encoding UTF8), 'href="(\.\./[^"]+\.html)"')) {
+        $cand = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $page) $m.Groups[1].Value))
+        if (Test-Path $cand) { $docTarget = $cand; break }
+    }
+    if ($null -eq $docTarget) { $missingDocs += $t.n }
+}
+Check "教程：六个包页 pkg/<名字>/index.html 都在" ($missingPages.Count -eq 0) ($missingPages -join "、")
+Check "教程：每个包页的文档链接都落到真实文档页" ($missingDocs.Count -eq 0) ($missingDocs -join "、")
+$tHtml = Get-Content (Join-Path $tSite "index.html") -Raw -Encoding UTF8
+Check "教程：站点索引页列出六个教程" `
+    (@($tutorials | Where-Object { $tHtml -notmatch [regex]::Escape($_.n) }).Count -eq 0) ""
+
 if ($script:fail -ne 0) {
     Write-Host ("包站回归失败：" + $script:fail + " 项")
     exit 1
 }
-Write-Host "包站回归：11/11 通过（索引 → 包页 → 文档 → 搜索；无外链；不复制包内容）"
+Write-Host "包站回归：15/15 通过（索引 → 包页 → 文档 → 搜索；教程六包；无外链；不复制包内容）"
 exit 0

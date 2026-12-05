@@ -320,6 +320,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/bench.ps1
 
 固件 `类` 55 500 B Flash / 17 412 B RAM（+296 B / +0 B）。板上计时改在 ESP32-C3 上补测，见 [docs/性能基准.md](docs/性能基准.md) §4.1 与 LI046。
 
+### 2.9 入门教程（LI071）
+
+[教程/说明.md](教程/说明.md) 是「第一次上手」的六步递进：**点灯 → 按键 → 串口 → 定时 → 联网 → 空中升级**。
+每一步是 `教程/<步骤>/` 下的一个源码包（`砾包.toml` + `主.jsh`），文件头写着预期输出与排查清单。
+
+```powershell
+# 主机上先跑（不用板子）
+compiler\target\release\micc.exe pack --目录 教程\01-点灯 -o build\01.jmb
+build\jmrun.exe build\01.jmb
+
+# ESP32-C3 上跑（教程不在 examples\ 下，用 -ExampleFile）
+powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 `
+    -ExampleFile 教程\01-点灯\主.jsh -Flash -Port COM6
+```
+
+主机的 `引脚` / `定时器` / `网络` / `升级` 是替身（记电平、模拟计数、固定热点与 `192.0.2.10`、固定槽号），
+所以 PC 上的输出是确定的；六个教程都进 `test.ps1`（77 个用例），也都进包站回归
+（`test-site.ps1` 把六个包 publish 后检查包页与文档页）。替身细节见 [docs/原生函数表.md](docs/原生函数表.md) §13。
+
 ---
 
 ## 3. 烧录与串口
@@ -462,7 +481,7 @@ docs/                      路径图、字节码规格、原生函数表、调�
 | [tools/build-firmware-esp32c3.ps1](tools/build-firmware-esp32c3.ps1) | ESP32-C3 固件（`-Example` / `-Flash -Port`；自动带出 bootloader、分区表与 OTA 镜像；`-NoConfirm` 出断电回滚取证镜像） |
 | [tools/flash-firmware.ps1](tools/flash-firmware.ps1) | SWD 烧录（默认预览，`-Apply` 才写） |
 | [tools/capture-serial.ps1](tools/capture-serial.ps1) | 串口录制到 `build\uart\`（`-Port` / `-Seconds` / `-Out`） |
-| [tools/test.ps1](tools/test.ps1) | 输出回归（逐字节对比 `tests\expected`，62/62） |
+| [tools/test.ps1](tools/test.ps1) | 输出回归（逐字节对比 `tests\expected`，含 `教程\` 六例，77/77） |
 | [tools/test-errors.ps1](tools/test-errors.ps1) | 错误码回归（104/104） |
 | [tools/test-lsp.js](tools/test-lsp.js) | 语言服务器回归（诊断/补全/定义/格式化/退出，9/9，需 node） |
 | [tools/test-native-import.ps1](tools/test-native-import.ps1) | 原生导入回归（引脚 / ADC / 定时器 / 队列 / 信号量 / 外部中断各三类错误 + 任务 + 正确用例，37/37） |
@@ -471,7 +490,7 @@ docs/                      路径图、字节码规格、原生函数表、调�
 | [tools/test-arduino.ps1](tools/test-arduino.ps1) | Arduino 库验收（生成库 + Arduino 兼容桩编译/运行，14/14） |
 | [tools/pack-arduino.ps1](tools/pack-arduino.ps1) | 生成 STM32duino 库目录与 zip（`-Example 名字` 换内嵌程序，`-NoZip` 只出目录） |
 | [tools/index-site.ps1](tools/index-site.ps1) | 静态包站的薄封装，转发到 `micc site`（`-Index` / `-Out` / `-Pubkey`） |
-| [tools/test-site.ps1](tools/test-site.ps1) | 包站回归（现场 publish 三条目 → 索引页/包页/文档链接/静态搜索/无外链/不复制包内容，11/11） |
+| [tools/test-site.ps1](tools/test-site.ps1) | 包站回归（现场 publish 三条目 → 索引页/包页/文档链接/静态搜索/无外链/不复制包内容；另把 `教程\` 六包 publish 后查包页与文档页，15/15） |
 | [tools/bench-heap.ps1](tools/bench-heap.ps1) | 堆/环泄漏数据（编译 `tests/bench/heap_probe.c`，跑 `tests/bench/heap/*.jsh`，打印 `HEAP total/used_after`） |
 | [tools/size-report.ps1](tools/size-report.ps1) | 固件 Flash/RAM 体积报告与基线对比（`-Board f103\|esp32c3`，`-Label` 命名，`-WriteBaseline` 更新本板基线） |
 | [tools/toolchains.ps1](tools/toolchains.ps1) | 工具链定位与版本自检 |

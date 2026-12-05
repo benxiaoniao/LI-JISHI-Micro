@@ -1212,6 +1212,218 @@ static int n_time_zone(JmStateRef st, const JmValue *args, uint8_t nargs, JmValu
     return JM_NATIVE_OK;
 }
 
+/* ---- 主机端「网络」「升级」替身（LI071） ----
+ * 主机没有 Wi-Fi，也没有 OTA 分区表：这里只给一组固定值，让教程与示例在 PC 上
+ * 能把流程走完（与 ADC 的模拟波形、中断的模拟投递是同一套思路）。
+ * 替身数据都带「主机替身」字样或使用文档保留网段 192.0.2.0/24，不会被误认成真实结果；
+ * 真实行为只在 ESP32-C3 上，见 docs/原生函数表.md 与 boards/esp32c3/main/esp32c3_native.c。
+ */
+#define HOST_AP_COUNT 2u
+static const char *const g_host_ap_names[HOST_AP_COUNT] = {
+    "砾-主机替身-甲", "砾-主机替身-乙"
+};
+static const int32_t g_host_ap_rssi[HOST_AP_COUNT] = { -40, -70 };
+static uint32_t g_host_ap_found;
+static int g_host_net_joined;
+static const char g_host_http_body[] = "<html><body>主机替身：砾</body></html>";
+
+static int n_net_scan(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t timeout = 0;
+    if (nargs != 1 || jm_value_to_int(args[0], &timeout) != 0) {
+        return n_fail(st, JM_NE_TYPE, "网络扫描需要超时毫秒（整数）");
+    }
+    if (timeout < 1000 || timeout > 60000) {
+        return n_fail(st, JM_NE_PARAM, "扫描超时范围 1000–60000 毫秒");
+    }
+    g_host_ap_found = HOST_AP_COUNT;
+    *out = jm_value_int((int32_t)g_host_ap_found);
+    return JM_NATIVE_OK;
+}
+
+/* 序号越界返回空文本而不是 空，与板上「序号越界返回空文本」一致。 */
+static int n_net_ap_name(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t idx = 0;
+    const char *name = "";
+    if (nargs != 1 || jm_value_to_int(args[0], &idx) != 0) {
+        return n_fail(st, JM_NE_TYPE, "热点名称需要序号（整数）");
+    }
+    if (idx >= 0 && (uint32_t)idx < g_host_ap_found) {
+        name = g_host_ap_names[idx];
+    }
+    if (jm_value_make_text(st, name, (uint32_t)strlen(name), out) != 0) {
+        return n_fail(st, JM_NE_NOMEM, "文本分配失败");
+    }
+    return JM_NATIVE_OK;
+}
+
+static int n_net_ap_rssi(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    int32_t idx = 0;
+    if (nargs != 1 || jm_value_to_int(args[0], &idx) != 0) {
+        return n_fail(st, JM_NE_TYPE, "热点信号需要序号（整数）");
+    }
+    if (idx < 0 || (uint32_t)idx >= g_host_ap_found) {
+        *out = jm_value_int(0);
+        return JM_NATIVE_OK;
+    }
+    *out = jm_value_int(g_host_ap_rssi[idx]);
+    return JM_NATIVE_OK;
+}
+
+static int n_net_connect(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *name = 0;
+    const char *pass = 0;
+    uint32_t name_len = 0;
+    uint32_t pass_len = 0;
+    if (nargs != 2 || jm_value_text(args[0], &name, &name_len) != 0 ||
+        jm_value_text(args[1], &pass, &pass_len) != 0) {
+        return n_fail(st, JM_NE_TYPE, "网络连接需要：名称, 密码（文本）");
+    }
+    if (name_len == 0u || name_len > 32u || pass_len > 64u) {
+        return n_fail(st, JM_NE_PARAM, "热点名称 1–32 字节、密码 0–64 字节");
+    }
+    g_host_net_joined = 1;
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_net_status(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)args;
+    (void)nargs;
+    *out = jm_value_bool(g_host_net_joined);
+    (void)st;
+    return JM_NATIVE_OK;
+}
+
+static int n_net_ip(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *ip = g_host_net_joined ? "192.0.2.10" : "";
+    (void)args;
+    (void)nargs;
+    if (jm_value_make_text(st, ip, (uint32_t)strlen(ip), out) != 0) {
+        return n_fail(st, JM_NE_NOMEM, "文本分配失败");
+    }
+    return JM_NATIVE_OK;
+}
+
+/* 网络获取 / 网络请求共用：校验参数后返回固定正文的前 max 字节。 */
+static int host_http_body(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out,
+                          int check_timeout) {
+    const char *url = 0;
+    uint32_t url_len = 0;
+    int32_t max = 0;
+    int32_t timeout = 8000;
+    int32_t retries = 0;
+    uint32_t body_len = (uint32_t)strlen(g_host_http_body);
+    uint8_t need = check_timeout ? 4u : 2u;
+
+    if (nargs != need || jm_value_text(args[0], &url, &url_len) != 0 ||
+        jm_value_to_int(args[1], &max) != 0) {
+        return n_fail(st, JM_NE_TYPE, check_timeout
+            ? "网络请求需要：网址, 最大字节, 超时毫秒, 重试次数"
+            : "网络获取需要：网址, 最大字节");
+    }
+    if (url_len < 7u || strncmp(url, "http://", 7) != 0) {
+        return n_fail(st, JM_NE_PARAM, "网址必须以 http:// 开头");
+    }
+    if (max < 1 || max > 512) {
+        return n_fail(st, JM_NE_PARAM, "最大字节范围 1–512");
+    }
+    if (check_timeout) {
+        if (jm_value_to_int(args[2], &timeout) != 0 ||
+            jm_value_to_int(args[3], &retries) != 0) {
+            return n_fail(st, JM_NE_TYPE, "网络请求：超时与重试次数必须是整数");
+        }
+        if (timeout != 0 && (timeout < 500 || timeout > 30000)) {
+            return n_fail(st, JM_NE_PARAM, "超时范围 0 或 500–30000 毫秒");
+        }
+        if (retries < 0 || retries > 3) {
+            return n_fail(st, JM_NE_PARAM, "重试次数范围 0–3");
+        }
+    }
+    (void)timeout;
+    (void)retries;
+    if ((uint32_t)max < body_len) {
+        body_len = (uint32_t)max;
+    }
+    if (jm_value_make_text(st, g_host_http_body, body_len, out) != 0) {
+        return n_fail(st, JM_NE_NOMEM, "文本分配失败");
+    }
+    return JM_NATIVE_OK;
+}
+
+static int n_net_http_get(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    return host_http_body(st, args, nargs, out, 0);
+}
+
+static int n_net_http_request(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    return host_http_body(st, args, nargs, out, 1);
+}
+
+static int n_net_disconnect(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    g_host_net_joined = 0;
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+/* 升级：主机没有分区表，返回固定槽号与成功码；升级重启 只返回、不真的重启，
+ * 让教程在 PC 上还能继续往下跑（板上这一行不会返回，直接重启）。 */
+static int32_t g_host_ota_slot;
+
+static int n_ota_url(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *url = 0;
+    uint32_t url_len = 0;
+    if (nargs != 1 || jm_value_text(args[0], &url, &url_len) != 0) {
+        return n_fail(st, JM_NE_TYPE, "升级网址需要网址文本");
+    }
+    if (url_len < 8u) {
+        return n_fail(st, JM_NE_PARAM, "网址太短");
+    }
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_ota_confirm(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_ota_rollback(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int(0);
+    return JM_NATIVE_OK;
+}
+
+static int n_ota_slot(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int(g_host_ota_slot);
+    return JM_NATIVE_OK;
+}
+
+static int n_ota_reboot(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_nil();
+    return JM_NATIVE_OK;
+}
+
+static const JmNativeEntry HOST_NET_TABLE[] = {
+    ESP32C3_NET_TABLE_INIT
+};
+
+static const JmNativeEntry HOST_OTA_TABLE[] = {
+    ESP32C3_OTA_TABLE_INIT
+};
+
 static const JmNativeEntry HOST_TIME_TABLE[] = {
     ESP32C3_TIME_TABLE_INIT
 };
@@ -1254,6 +1466,12 @@ int jm_host_native_register(void) {
         return -1;
     }
     if (jm_native_register(HOST_TIME_TABLE, (uint8_t)ESP32C3_TIME_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(HOST_NET_TABLE, (uint8_t)ESP32C3_NET_ENTRY_COUNT) != 0) {
+        return -1;
+    }
+    if (jm_native_register(HOST_OTA_TABLE, (uint8_t)ESP32C3_OTA_ENTRY_COUNT) != 0) {
         return -1;
     }
     return 0;
