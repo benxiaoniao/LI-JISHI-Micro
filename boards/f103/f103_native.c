@@ -1095,6 +1095,10 @@ static const JmNativeEntry BUS_TABLE[] = {
 int f103_native_register(void) {
     /* 中断里只允许走这条回调；它只做 jmk_queue_send_from_isr，不进 VM。 */
     port_exti_set_hook(irq_post_from_isr);
+    /* LI074：`板` 模块（板名/板载灯/时基单位/能力），值与实现都在运行时，三块板共用。 */
+    if (jm_native_register_board_info() != 0) {
+        return -1;
+    }
     if (jm_native_register(F103_TABLE, (uint8_t)F103_NATIVE_ENTRY_COUNT) != 0) {
         return -1;
     }

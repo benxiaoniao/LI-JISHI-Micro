@@ -246,10 +246,26 @@
 
 #endif /* ESP32C3_OTA_TABLE_H */
 
+/* 原生表 board_info：4 项 */
+#ifndef BOARD_INFO_TABLE_H
+#define BOARD_INFO_TABLE_H
+
+#define BOARD_INFO_TABLE_NAME "board_info"
+#define BOARD_INFO_ENTRY_COUNT 4u
+
+/* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
+#define BOARD_INFO_TABLE_INIT \
+    {"板名", n_board_name, 0u, 0u, 0u, 0u}, \
+    {"板载灯", n_board_led, 0u, 0u, 0u, 0u}, \
+    {"时基单位", n_board_tick_unit, 0u, 0u, 0u, 0u}, \
+    {"能力", n_board_has, 1u, 1u, 0u, 0u}
+
+#endif /* BOARD_INFO_TABLE_H */
+
 /* ---- LI073：能力探测 ----
  * `JM_NATIVE_MODULE_PROBES`：模块名 + 该模块的第一个函数名；
  * 表是整体登记、不会半截，探到一个函数就说明这块板有整张表。 */
-#define JM_NATIVE_MODULE_COUNT 14u
+#define JM_NATIVE_MODULE_COUNT 15u
 #define JM_NATIVE_MODULE_PROBES \
     {"引脚", "引脚写"}, \
     {"ADC", "ADC初始化"}, \
@@ -264,11 +280,12 @@
     {"时间", "时间设置"}, \
     {"文件", "文件读"}, \
     {"消息", "消息连接"}, \
-    {"升级", "升级网址"}
+    {"升级", "升级网址"}, \
+    {"板", "板名"}
 
 /* 规格里的全部原生函数名（按模块分组）与对应的模块下标：
  * 读/调用未定义名字时，用它把「拼错了」和「这块板没登记」分开。 */
-#define JM_NATIVE_KNOWN_COUNT 79u
+#define JM_NATIVE_KNOWN_COUNT 83u
 #define JM_NATIVE_KNOWN_NAMES \
     "引脚写", \
     "引脚读", \
@@ -348,7 +365,11 @@
     "升级确认", \
     "升级回滚", \
     "升级分区", \
-    "升级重启"
+    "升级重启", \
+    "板名", \
+    "板载灯", \
+    "时基单位", \
+    "能力"
 
 #define JM_NATIVE_KNOWN_MODULE_IDX \
     0, \
@@ -429,4 +450,8 @@
     13, \
     13, \
     13, \
-    13
+    13, \
+    14, \
+    14, \
+    14, \
+    14

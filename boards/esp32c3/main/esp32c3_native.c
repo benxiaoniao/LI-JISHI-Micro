@@ -2369,6 +2369,10 @@ static const JmNativeEntry BUS_TABLE[] = {
 };
 
 int esp32c3_native_register(void) {
+    /* LI074：`板` 模块（板名/板载灯/时基单位/能力），值与实现都在运行时，三块板共用。 */
+    if (jm_native_register_board_info() != 0) {
+        return -1;
+    }
     if (jm_native_register(NET_TABLE, (uint8_t)ESP32C3_NET_ENTRY_COUNT) != 0) {
         return -1;
     }

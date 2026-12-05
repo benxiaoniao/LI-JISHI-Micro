@@ -92,6 +92,13 @@ typedef struct {
  */
 int jm_native_register(const JmNativeEntry *entries, uint8_t count);
 
+/*
+ * LI074：登记 `板` 模块（板名/板载灯/时基单位/能力）。
+ * 实现只有一份（runtime/src/jm_native.c），具体值由端口的 jm_port_board_* 提供；
+ * 三块板在各自的登记函数里调用一次即可。返回 0 成功，-1 失败。
+ */
+int jm_native_register_board_info(void);
+
 /* 已登记的 ABI 版本（用于包管理器做兼容判断） */
 unsigned jm_native_abi_version(void);
 

@@ -24,3 +24,17 @@ void jm_port_sleep_ms(uint32_t ms) {
 void jm_port_yield(void) {
     yield();
 }
+
+/* LI074：板描述。Arduino 库跑在 STM32F103（Blue Pill）上，板载 LED 是 PC13 = 引脚 45，
+ * `定时器计数` 走毫秒；与 boards/f103 的值保持一致。 */
+extern "C" const char *jm_port_board_name(void) {
+    return "Arduino（STM32F103）";
+}
+
+extern "C" int32_t jm_port_board_led(void) {
+    return 45;
+}
+
+extern "C" const char *jm_port_board_tick_unit(void) {
+    return "毫秒";
+}

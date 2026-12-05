@@ -147,6 +147,17 @@
         { "board": "host", "limits": "替身：槽号 0、升级返回 0、升级重启不重启" },
         { "board": "esp32c3", "limits": "双 OTA 槽（各 0x1F0000）；http/https 镜像" }
       ]
+    },
+    {
+      "name": "板",
+      "table": "board_info",
+      "c_prefix": "BOARD_INFO",
+      "functions": ["板名", "板载灯", "时基单位", "能力"],
+      "support": [
+        { "board": "host", "limits": "板名 主机；板载灯 8（替身）；时基单位 毫秒" },
+        { "board": "f103", "limits": "板名 STM32F103C8T6；板载灯 PC13 = 45；时基单位 毫秒" },
+        { "board": "esp32c3", "limits": "板名 ESP32-C3；板载灯 GPIO8 = 8；时基单位 微秒" }
+      ]
     }
   ]
 }

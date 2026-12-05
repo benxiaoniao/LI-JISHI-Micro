@@ -1725,3 +1725,19 @@ void jm_port_yield(void)
 {
     jmk_yield();
 }
+
+/* LI074：板描述。板载 LED 是 PC13 = 引脚 45；`定时器计数` 是毫秒。 */
+const char *jm_port_board_name(void)
+{
+    return "STM32F103C8T6";
+}
+
+int32_t jm_port_board_led(void)
+{
+    return 45;
+}
+
+const char *jm_port_board_tick_unit(void)
+{
+    return "毫秒";
+}

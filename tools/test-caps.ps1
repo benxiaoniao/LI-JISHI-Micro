@@ -32,9 +32,9 @@ try {
     try { $caps = $json | ConvertFrom-Json } catch { }
     $boards = @($caps.boards)
     $modules = @($caps.modules)
-    Check "JSON 可解析：14 个模块 / 3 块板" `
+    Check "JSON 可解析：15 个模块 / 3 块板" `
         (($null -ne $caps) -and ($caps.schema -eq "jishi.caps/1") -and
-         ($modules.Count -eq 14) -and ($boards.Count -eq 3)) `
+         ($modules.Count -eq 15) -and ($boards.Count -eq 3)) `
         ("模块 " + $modules.Count + "、板 " + $boards.Count)
 
     $noSupport = @($modules | Where-Object { (@($_.support)).Count -eq 0 })
@@ -54,7 +54,9 @@ try {
         $rel = $sources[$b.id]
         if (-not $rel -or -not (Test-Path $rel)) { $mismatch += ($b.id + "：找不到源码"); continue }
         $text = Get-Content $rel -Raw -Encoding UTF8
-        $regs = ([regex]::Matches($text, 'jm_native_register\s*\(')).Count
+        # `板` 模块走 jm_native_register_board_info()（实现在运行时），单独计数。
+        $regs = ([regex]::Matches($text, 'jm_native_register\s*\(')).Count +
+                ([regex]::Matches($text, 'jm_native_register_board_info\s*\(')).Count
         $want = @($modules | Where-Object { @($_.support) | Where-Object { $_.board -eq $b.id } }).Count
         if ($regs -ne $want) { $mismatch += ($b.id + "：登记 " + $regs + " 项，矩阵写 " + $want + " 项") }
     }

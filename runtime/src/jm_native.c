@@ -308,3 +308,61 @@ void jm_native_undefined(JmState *st, const char *name) {
     }
     (void)jm_fail(st, E_NAME, name);
 }
+
+/* ---------------- 板描述（LI074） ---------------- */
+
+/* 四个函数三块板共用；板名/灯脚/时基单位由端口的 jm_port_board_* 提供。 */
+static int n_board_name(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *s = jm_port_board_name();
+    (void)args;
+    (void)nargs;
+    if (jm_value_make_text(st, s, (uint32_t)strlen(s), out) != 0) {
+        return jm_native_fail(st, JM_NE_NOMEM, "文本分配失败");
+    }
+    return JM_NATIVE_OK;
+}
+
+static int n_board_led(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int(jm_port_board_led());
+    return JM_NATIVE_OK;
+}
+
+static int n_board_tick_unit(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *s = jm_port_board_tick_unit();
+    (void)args;
+    (void)nargs;
+    if (jm_value_make_text(st, s, (uint32_t)strlen(s), out) != 0) {
+        return jm_native_fail(st, JM_NE_NOMEM, "文本分配失败");
+    }
+    return JM_NATIVE_OK;
+}
+
+/* 能力(模块名) = 有模块(模块名)，只是挪到 板 模块里一起用。 */
+static int n_board_has(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    const char *s = NULL;
+    uint32_t len = 0;
+    char name[40];
+    if (nargs != 1) {
+        return jm_native_fail(st, JM_NE_PARAM, "能力() 要 1 个参数：模块名");
+    }
+    if (jm_value_text(args[0], &s, &len) != 0) {
+        return jm_native_fail(st, JM_NE_TYPE, "能力() 的模块名必须是文本");
+    }
+    if (len >= sizeof(name)) {
+        *out = jm_value_bool(0);
+        return JM_NATIVE_OK;
+    }
+    memcpy(name, s, len);
+    name[len] = 0;
+    *out = jm_value_bool(jm_native_has_module(name));
+    return JM_NATIVE_OK;
+}
+
+static const JmNativeEntry k_board_info[] = { BOARD_INFO_TABLE_INIT };
+
+int jm_native_register_board_info(void) {
+    return jm_native_register(k_board_info, (uint8_t)BOARD_INFO_ENTRY_COUNT);
+}

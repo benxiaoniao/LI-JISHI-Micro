@@ -1441,6 +1441,10 @@ static const JmNativeEntry HOST_BUS_TABLE[] = {
 };
 
 int jm_host_native_register(void) {
+    /* LI074：`板` 模块（板名/板载灯/时基单位/能力），三块板共用同一份实现。 */
+    if (jm_native_register_board_info() != 0) {
+        return -1;
+    }
     if (jm_native_register(HOST_BOARD_TABLE, (uint8_t)F103_NATIVE_ENTRY_COUNT) != 0) {
         return -1;
     }

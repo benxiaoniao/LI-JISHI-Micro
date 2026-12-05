@@ -46,3 +46,16 @@ void jm_port_yield(void) {
     sched_yield();
 #endif
 }
+
+/* LI074：板描述。主机没有真板子，灯脚给 8 让教程原样跑（引脚是替身）。 */
+const char *jm_port_board_name(void) {
+    return "主机";
+}
+
+int32_t jm_port_board_led(void) {
+    return 8;
+}
+
+const char *jm_port_board_tick_unit(void) {
+    return "毫秒";
+}

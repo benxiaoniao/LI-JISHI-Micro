@@ -796,6 +796,55 @@ pub const MODULES: &[NativeModuleSpec] = &[
             },
         ],
     },
+    NativeModuleSpec {
+        name: "板",
+        table: "board_info",
+        c_prefix: "BOARD_INFO",
+        support: &[
+            BoardSupport {
+                board: "host",
+                limits: "板名 主机；板载灯 8（替身）；时基单位 毫秒",
+            },
+            BoardSupport {
+                board: "f103",
+                limits: "板名 STM32F103C8T6；板载灯 PC13 = 45；时基单位 毫秒",
+            },
+            BoardSupport {
+                board: "esp32c3",
+                limits: "板名 ESP32-C3；板载灯 GPIO8 = 8；时基单位 微秒",
+            },
+        ],
+        entries: &[
+            NativeEntrySpec {
+                name: "板名",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_board_name",
+                doc: "板名()：返回这块板的名字——主机 / `STM32F103C8T6` / `ESP32-C3`，用于打印与按板分支（`如果 板名() == \"ESP32-C3\":`）。",
+            },
+            NativeEntrySpec {
+                name: "板载灯",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_board_led",
+                doc: "板载灯()：返回板载 LED 的引脚号，可直接传给 引脚写/引脚读——ESP32-C3 是 8（GPIO8），F103 是 45（PC13），主机替身返回 8。教程与示例用它就不必按板改数字。",
+            },
+            NativeEntrySpec {
+                name: "时基单位",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_board_tick_unit",
+                doc: "时基单位()：返回 定时器计数 的单位文本——F103 与主机是 `毫秒`，ESP32-C3 是 `微秒`。需要换算时先问它，别按板写死。",
+            },
+            NativeEntrySpec {
+                name: "能力",
+                min_args: 1,
+                max_args: 1,
+                c_fn: "n_board_has",
+                doc: "能力(模块名)：这块板上有没有这个原生模块，等价于 有模块(模块名)（LI073）；放在 板 模块里是为了和 板名/板载灯 一起读。名字写错或没登记都返回 `假`。",
+            },
+        ],
+    },
 ];
 
 pub const NATIVE_HEADER_PATH: &str = "runtime/include/jm_native_table.h";

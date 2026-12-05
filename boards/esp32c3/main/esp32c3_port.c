@@ -153,6 +153,22 @@ void jm_port_yield(void)
     taskYIELD();
 }
 
+/* LI074：板描述。板载 LED 是 GPIO8；`定时器计数` 返回微秒。 */
+const char *jm_port_board_name(void)
+{
+    return "ESP32-C3";
+}
+
+int32_t jm_port_board_led(void)
+{
+    return ESP32C3_LED_GPIO;
+}
+
+const char *jm_port_board_tick_unit(void)
+{
+    return "微秒";
+}
+
 /* LI069：FreeRTOS 栈写穿钩子（sdkconfig 里开了金丝雀检查）。
  * 这里已经处在调度器上下文，不能调用带阻塞的 FreeRTOS API：
  * 直接写控制台 → 忙等让 USB 把字发出去 → 软复位，横幅会带出复位原因。 */
