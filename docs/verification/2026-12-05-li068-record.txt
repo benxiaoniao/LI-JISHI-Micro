@@ -102,6 +102,6 @@ C3（`examples/board/记录板测.jsh`，5 000 次，同一固件内两段）：
 
 - `micc test`：**9 个用例通过 9**（新增 `记录语义`）。
 - `cargo test --release`：**5/5**（新增格式化单测）。
-- `tools/build.ps1` 全量通过：`test.ps1` 70、错误用例 0 失败（新增 5 条记录用例）、包 129、调试 54、
-  `micc test` 10、Arduino 14、LSP 9。
+- `tools/build.ps1` 全量通过：`test.ps1` 71（新增示例 `记录.jsh` 与基准 `expected/记录.txt`）、
+  错误用例 0 失败（新增 5 条记录用例）、包 129、调试 54、`micc test` 10、Arduino 14、LSP 9。
 - 关键字冲突：`记录` 成为关键字后，`examples/数据采集器.jsh` 里同名方法改为 `计入`（行为不变）。
