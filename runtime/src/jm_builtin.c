@@ -42,6 +42,9 @@
 #define B_DICT_GET 39
 #define B_ERRCODE 40
 #define B_ISINST 41
+/* LI073：能力探测（不查表就调用未登记的原生函数会报 E_CAP）。 */
+#define B_HAS_MODULE 42
+#define B_HAS_FN 43
 
 typedef struct {
     const char *name;
@@ -65,6 +68,7 @@ static const JmBuiltinDef BUILTINS[] = {
     {"键列表", B_DICT_KEYS}, {"包含", B_DICT_HAS}, {"合并", B_DICT_MERGE},
     {"移除键", B_DICT_DEL}, {"默认值", B_DICT_GET},
     {"错误码", B_ERRCODE}, {"是实例", B_ISINST},
+    {"有模块", B_HAS_MODULE}, {"有函数", B_HAS_FN},
 };
 #define NBUILTINS ((int)(sizeof(BUILTINS) / sizeof(BUILTINS[0])))
 
@@ -1608,6 +1612,33 @@ int jm_builtin_call(JmState *st, uint8_t id, JmValue *args, uint8_t nargs,
         }
         int is = (JM_TAG(args[0]) == JM_TAG_HEAP && jm_obj(args[0])->type == JM_T_INSTANCE);
         *out = is ? JM_TRUE : JM_FALSE;
+        return 0;
+    }
+    case B_HAS_MODULE:
+    case B_HAS_FN: {
+        JmStr *str;
+        char name[40];
+        if (nargs != 1) {
+            return jm_fail(st, E_ARGC, (id == B_HAS_MODULE)
+                ? "有模块() 要 1 个参数：模块名"
+                : "有函数() 要 1 个参数：函数名");
+        }
+        str = as_str(args[0]);
+        if (str == NULL) {
+            return jm_fail(st, E_TYPE, (id == B_HAS_MODULE)
+                ? "有模块() 的模块名必须是文本"
+                : "有函数() 的函数名必须是文本");
+        }
+        /* 原生名字都很短；超长的名字不可能命中，按「没有」处理。 */
+        if (str->len >= sizeof(name)) {
+            *out = JM_FALSE;
+            return 0;
+        }
+        memcpy(name, str->data, str->len);
+        name[str->len] = 0;
+        int has = (id == B_HAS_MODULE) ? jm_native_has_module(name)
+                                       : jm_native_has_function(name);
+        *out = has ? JM_TRUE : JM_FALSE;
         return 0;
     }
     default:

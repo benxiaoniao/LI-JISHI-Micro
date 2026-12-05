@@ -242,6 +242,8 @@ static inline int32_t jm_dec_raw(JmValue v) {
 #define E_METHOD 37
 #define E_TASK_LIMIT 38
 #define E_TASK_STATE 39
+/* LI073：调用的原生函数在规格里有、但这块板没登记（不是拼错名字）。 */
+#define E_CAP 40
 
 typedef struct {
     int code;
@@ -444,6 +446,12 @@ int jm_native_bind_name(JmState *st, uint8_t name_idx, const char *name);
 uint8_t jm_native_find(const char *name);
 int jm_native_call(JmState *st, uint8_t id, JmValue *args, uint8_t nargs,
                    JmValue *out);
+
+/* LI073：能力探测。名字都来自 native_spec 生成的表（jm_native_table.h）。 */
+int jm_native_has_module(const char *name);
+int jm_native_has_function(const char *name);
+/* 读到/调用未定义的名字：是规格里的原生函数就报 E_CAP（带模块名），否则保持 E_NAME。 */
+void jm_native_undefined(JmState *st, const char *name);
 
 /* 输出值的显示形式；quoted=1 时文本带引号（容器内规则） */
 typedef int (*JmSink)(void *ctx, const char *s, uint32_t n);

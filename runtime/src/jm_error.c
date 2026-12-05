@@ -37,6 +37,7 @@ static const char *msg_for(int code) {
     case E_METHOD: return "实例没有这个方法";
     case E_TASK_LIMIT: return "任务数超过上限 4";
     case E_TASK_STATE: return "任务状态不允许新建或继续";
+    case E_CAP: return "这块板不支持该原生函数";
     case JM_NE_PARAM: return "原生函数参数非法";
     case JM_NE_TYPE: return "原生函数参数类型不符";
     case JM_NE_HW: return "硬件操作失败";
@@ -105,7 +106,8 @@ void jm_error_format(char *buf, size_t cap) {
 }
 
 const char *jm_last_error(void) {
-    static char buf[128];
+    /* LI073 的 E_CAP 带「函数名 + 模块名」的说明，128 字节会截断，放宽到 160。 */
+    static char buf[160];
     jm_error_format(buf, sizeof(buf));
     return buf;
 }

@@ -281,6 +281,18 @@ pub const BUILTIN_DOCS: &[BuiltinDoc] = &[
         max_args: 1,
         doc: "值是 `新建` 出来的类实例时为 `真`，其它一律 `假`；`遍历` 用它区分「自定义迭代协议」与内建容器。",
     },
+    BuiltinDoc {
+        name: "有模块",
+        min_args: 1,
+        max_args: 1,
+        doc: "有模块(模块名)：当前目标是否登记了这个原生模块（如 `\"网络\"`）。只查原生表，不做动态导入；名字写错或这块板没有都返回 `假`。",
+    },
+    BuiltinDoc {
+        name: "有函数",
+        min_args: 1,
+        max_args: 1,
+        doc: "有函数(函数名)：当前目标是否登记了这个原生函数（如 `\"网络获取\"`）；内建函数（`打印`/`文本`…）永远可用，不需要查。",
+    },
 ];
 
 pub struct RuntimeErrorDoc {
@@ -323,6 +335,7 @@ pub const RUNTIME_ERROR_DOCS: &[RuntimeErrorDoc] = &[
     RuntimeErrorDoc { name: "E_METHOD", meaning: "实例没有这个方法（E037）" },
     RuntimeErrorDoc { name: "E_TASK_LIMIT", meaning: "子任务数超过上限（根任务 + 最多 3 个子任务）" },
     RuntimeErrorDoc { name: "E_TASK_STATE", meaning: "任务状态不允许此操作，或没有可运行的任务（调度器内部错误）" },
+    RuntimeErrorDoc { name: "E_CAP", meaning: "调用的原生函数在规格里有、但这块板没登记所属模块（先用 有模块/有函数 判断，不是名字拼错）" },
 ];
 
 /// `任务` 模块函数的说明（名字必须与 vm_spec::TASK_FNS 对齐）。

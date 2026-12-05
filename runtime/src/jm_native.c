@@ -1,5 +1,6 @@
 #include "jm_internal.h"
 #include "jm_native.h"
+#include "jm_native_table.h"
 
 /*
  * 原生函数表（Native ABI v2）的实现。
@@ -238,4 +239,72 @@ int jm_native_fail(JmStateRef st, int code, const char *detail) {
         return -1;
     }
     return jm_fail((JmState *)st, code, detail);
+}
+
+/* ---------------- 能力探测（LI073） ---------------- */
+
+/* 两张表都来自 native_spec 生成的 jm_native_table.h：
+ * 模块名 + 探针函数、全部原生函数名 + 模块下标。 */
+static const struct {
+    const char *module;
+    const char *probe;
+} k_modules[] = { JM_NATIVE_MODULE_PROBES };
+
+static const char *const k_known_names[] = { JM_NATIVE_KNOWN_NAMES };
+static const uint8_t k_known_module[] = { JM_NATIVE_KNOWN_MODULE_IDX };
+
+#define K_MODULE_COUNT ((uint32_t)(sizeof(k_modules) / sizeof(k_modules[0])))
+#define K_KNOWN_COUNT ((uint32_t)(sizeof(k_known_names) / sizeof(k_known_names[0])))
+
+int jm_native_has_module(const char *name) {
+    if (!name) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < K_MODULE_COUNT; i++) {
+        if (strcmp(k_modules[i].module, name) == 0) {
+            return jm_native_find(k_modules[i].probe) != 0;
+        }
+    }
+    return 0;
+}
+
+int jm_native_has_function(const char *name) {
+    return name != NULL && jm_native_find(name) != 0;
+}
+
+static void cap_put(char **p, char *end, const char *s) {
+    while (*s && *p < end) {
+        *(*p)++ = *s++;
+    }
+}
+
+static void cap_quoted(char **p, char *end, const char *s) {
+    cap_put(p, end, "「");
+    cap_put(p, end, s);
+    cap_put(p, end, "」");
+}
+
+/* 未定义名字：若它其实是规格里的原生函数，说明这块板没登记这张表，报 E_CAP。 */
+void jm_native_undefined(JmState *st, const char *name) {
+    static char detail[128];
+    char *p = detail;
+    char *end = detail + sizeof(detail) - 1;
+
+    for (uint32_t i = 0; i < K_KNOWN_COUNT; i++) {
+        if (strcmp(k_known_names[i], name) != 0) {
+            continue;
+        }
+        uint32_t mi = k_known_module[i];
+        cap_quoted(&p, end, name);
+        if (mi < K_MODULE_COUNT) {
+            cap_put(&p, end, "属");
+            cap_quoted(&p, end, k_modules[mi].module);
+            cap_put(&p, end, "模块，板子未登记");
+        }
+        cap_put(&p, end, "（先 有模块 判断）");
+        *p = 0;
+        (void)jm_fail(st, E_CAP, detail);
+        return;
+    }
+    (void)jm_fail(st, E_NAME, name);
 }

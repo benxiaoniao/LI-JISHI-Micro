@@ -1215,6 +1215,14 @@ JM_HOT int jm_execute(JmState *st) {
         jm_fail(st, (code_), (detail_));                                           \
         goto fault;                                                                \
     } while (0)
+/* LI073：未定义名字可能是「规格里有、这块板没登记」的原生函数，交给 native 层区分。 */
+#define VM_FAIL_NAME(name_)                                                        \
+    do {                                                                           \
+        st->err.code_idx = cur_code;                                               \
+        st->err.ip = (uint16_t)(ip - 1);                                           \
+        jm_native_undefined(st, (name_));                                          \
+        goto fault;                                                                \
+    } while (0)
 #define PUSH_V(v_)                                                                 \
     do {                                                                           \
         if (st->sp >= (int)st->stack_cap) {                                        \
@@ -2157,7 +2165,7 @@ L_slow:
         }
         JmValue v = st->globals[a];
         if (v == JM_UNDEF) {
-            VM_FAIL(E_NAME, name_at(st, a));
+            VM_FAIL_NAME(name_at(st, a));
         }
         jm_retain_fast(v);
         PUSH_V(v);
@@ -2232,7 +2240,7 @@ L_slow:
         }
         JmValue cur = st->globals[g];
         if (cur == JM_UNDEF) {
-            VM_FAIL(E_NAME, name_at(st, g));
+            VM_FAIL_NAME(name_at(st, g));
         }
         /* 快速路径：全局是整数、常量也是整数（编译期已保证），直接算出新值。 */
         if (k < st->nconsts && JM_TAG(cur) == JM_TAG_INT) {

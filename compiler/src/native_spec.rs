@@ -946,6 +946,50 @@ pub fn render_c_header() -> Result<String, String> {
         }
         s.push_str(&format!("\n#endif /* {} */\n\n", guard));
     }
+
+    // ---- LI073：能力探测用的两张表（同一个来源，不再手写） ----
+    let total: usize = MODULES.iter().map(|m| m.entries.len()).sum();
+    s.push_str("/* ---- LI073：能力探测 ----\n");
+    s.push_str(" * `JM_NATIVE_MODULE_PROBES`：模块名 + 该模块的第一个函数名；\n");
+    s.push_str(" * 表是整体登记、不会半截，探到一个函数就说明这块板有整张表。 */\n");
+    s.push_str(&format!("#define JM_NATIVE_MODULE_COUNT {}u\n", MODULES.len()));
+    s.push_str("#define JM_NATIVE_MODULE_PROBES \\\n");
+    let nmod = MODULES.len();
+    for (i, m) in MODULES.iter().enumerate() {
+        s.push_str(&format!(
+            "    {{\"{}\", \"{}\"}}{}\n",
+            m.name,
+            m.entries[0].name,
+            if i + 1 < nmod { ", \\" } else { "" }
+        ));
+    }
+    s.push_str("\n/* 规格里的全部原生函数名（按模块分组）与对应的模块下标：\n");
+    s.push_str(" * 读/调用未定义名字时，用它把「拼错了」和「这块板没登记」分开。 */\n");
+    s.push_str(&format!("#define JM_NATIVE_KNOWN_COUNT {}u\n", total));
+    s.push_str("#define JM_NATIVE_KNOWN_NAMES \\\n");
+    let mut n = 0usize;
+    for m in MODULES {
+        for e in m.entries {
+            n += 1;
+            s.push_str(&format!(
+                "    \"{}\"{}\n",
+                e.name,
+                if n < total { ", \\" } else { "" }
+            ));
+        }
+    }
+    s.push_str("\n#define JM_NATIVE_KNOWN_MODULE_IDX \\\n");
+    let mut n = 0usize;
+    for (mi, m) in MODULES.iter().enumerate() {
+        for _ in m.entries {
+            n += 1;
+            s.push_str(&format!(
+                "    {}{}\n",
+                mi,
+                if n < total { ", \\" } else { "" }
+            ));
+        }
+    }
     Ok(s)
 }
 

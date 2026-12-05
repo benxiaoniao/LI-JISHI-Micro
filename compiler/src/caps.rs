@@ -89,7 +89,14 @@ pub fn render_markdown() -> String {
         }
     }
 
-    s.push_str("\n## 3. 新增能力时怎么改\n\n");
+    s.push_str("\n## 3. 语言侧怎么查（LI073）\n\n");
+    s.push_str("同一份 `.jsh` 用两个内建问当前目标，不必按板写死分支：\n\n");
+    s.push_str("```jsh\n如果 有模块(\"网络\"):\n    打印(网络获取(\"http://example.com/\", 64))\n否则:\n    打印(\"这块板没有网络\")\n```\n\n");
+    s.push_str("- `有模块(模块名)`：这张表整张登记了才返回 `真`；名字写错或没登记都是 `假`。\n");
+    s.push_str("- `有函数(函数名)`：单个原生函数是否可用（内建函数永远可用，不用查）。\n");
+    s.push_str("- 不查就调用未登记的原生函数，运行期报 **E040**（不是 `E004 名字未定义`），消息里带函数名与模块名。\n");
+
+    s.push_str("\n## 4. 新增能力时怎么改\n\n");
     s.push_str("1. 在 `compiler/src/native_spec.rs` 给模块加表项，并在 `support` 里写清「哪块板支持 + 硬边界」；\n");
     s.push_str("2. 跑 `micc --emit-native-header` 与 `micc --emit-caps`；\n");
     s.push_str("3. `micc --check-native`、`micc --check-caps` 都过之后再提交。\n");
