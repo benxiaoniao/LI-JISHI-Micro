@@ -1,6 +1,6 @@
 [package]
 name = "micc"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "LI-JISHI-Micro 编译器：.jsh -> .jmb"
 license = "MIT-0"
