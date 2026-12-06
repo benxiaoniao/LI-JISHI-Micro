@@ -169,6 +169,17 @@ const char *jm_port_board_tick_unit(void)
     return "微秒";
 }
 
+/* LI075：统一时基。esp_timer 是真微秒，毫秒由它除出来（两者一致、不会漂）。 */
+uint32_t jm_port_millis32(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+uint32_t jm_port_micros32(void)
+{
+    return (uint32_t)esp_timer_get_time();
+}
+
 /* LI069：FreeRTOS 栈写穿钩子（sdkconfig 里开了金丝雀检查）。
  * 这里已经处在调度器上下文，不能调用带阻塞的 FreeRTOS API：
  * 直接写控制台 → 忙等让 USB 把字发出去 → 软复位，横幅会带出复位原因。 */

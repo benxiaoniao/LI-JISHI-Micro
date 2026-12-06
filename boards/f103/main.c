@@ -358,6 +358,10 @@ int main(void)
         port_log(JM_IRQ_TABLE_NAME);
         port_log(", ");
         port_log(F103_BUS_TABLE_NAME);
+        port_log(", ");
+        port_log(BOARD_INFO_TABLE_NAME);
+        port_log(", ");
+        port_log(CLOCK_TABLE_NAME);
         port_log("\r\n");
     }
 #if JM_ISR_DIRECT_DEMO

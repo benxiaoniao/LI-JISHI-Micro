@@ -24,4 +24,10 @@ const char *jm_port_board_name(void);
 int32_t jm_port_board_led(void);
 const char *jm_port_board_tick_unit(void);
 
+/* LI075：统一时基。两个计数在三块板上语义一致（32 位、从开机起算）：
+ * 毫秒计数 约 24.8 天回绕；微秒计数 约 71.6 分钟回绕。
+ * C3 是真微秒；F103 与主机由毫秒×1000 得来（分辨率 1 ms）。 */
+uint32_t jm_port_millis32(void);
+uint32_t jm_port_micros32(void);
+
 #endif

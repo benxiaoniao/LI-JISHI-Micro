@@ -7,9 +7,11 @@
  * 公开契约在 jm_native.h 与 docs/原生函数表.md；这里只做登记、绑定、分派与值读写。
  */
 
-/* 表数上限只是登记时的防呆：F103 用 7 张，ESP32-C3 用 11 张（网络/蓝牙/系统/消息/升级/文件/时间 + 四张基础外设）。
- * LI060 加 3 个唤醒源函数后条目到 67，超过原来的 64，登记会被整表拒绝（banner 打「[原生] 登记失败」），故提到 96。 */
-#define JM_NATIVE_MAX_TABLES 12
+/* 表数上限只是登记时的防呆：F103 用 9 张（7 张外设 + 板 + 时基），
+ * ESP32-C3 与主机各用 13 张（11/12 张 + 板 + 时基）。
+ * LI060 加 3 个唤醒源函数后条目到 67，超过原来的 64，登记会被整表拒绝
+ * （banner 打「[原生] 登记失败」），故提到 96；LI075 加「时基」表后表数到 13，故上限提到 16。 */
+#define JM_NATIVE_MAX_TABLES 16
 #define JM_NATIVE_MAX_ENTRIES 96
 
 static const JmNativeEntry *g_entries[JM_NATIVE_MAX_ENTRIES];
@@ -365,4 +367,34 @@ static const JmNativeEntry k_board_info[] = { BOARD_INFO_TABLE_INIT };
 
 int jm_native_register_board_info(void) {
     return jm_native_register(k_board_info, (uint8_t)BOARD_INFO_ENTRY_COUNT);
+}
+
+/* ---------------- 时基（LI075） ---------------- */
+
+/* 两个计数三块板语义一致，差异只在端口的 jm_port_millis32 / jm_port_micros32。
+ * 语言整数是 29 位有符号（0–268435455），装不下完整 32 位计数：只暴露低 28 位，
+ * 保证结果永远是非负整数；回绕周期因此是 2^28（毫秒约 3.1 天、微秒约 4.5 分钟）。
+ * 测量一律取差值，间隔短于回绕周期就正确。 */
+#define JM_CLOCK_MASK 0x0FFFFFFFu
+
+static int n_clock_ms(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int((int32_t)(jm_port_millis32() & JM_CLOCK_MASK));
+    return JM_NATIVE_OK;
+}
+
+static int n_clock_us(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
+    (void)st;
+    (void)args;
+    (void)nargs;
+    *out = jm_value_int((int32_t)(jm_port_micros32() & JM_CLOCK_MASK));
+    return JM_NATIVE_OK;
+}
+
+static const JmNativeEntry k_clock[] = { CLOCK_TABLE_INIT };
+
+int jm_native_register_clock(void) {
+    return jm_native_register(k_clock, (uint8_t)CLOCK_ENTRY_COUNT);
 }

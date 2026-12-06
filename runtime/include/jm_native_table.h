@@ -157,18 +157,16 @@
 
 #endif /* ESP32C3_BLE_TABLE_H */
 
-/* 原生表 esp32c3_sys：8 项 */
+/* 原生表 esp32c3_sys：6 项 */
 #ifndef ESP32C3_SYS_TABLE_H
 #define ESP32C3_SYS_TABLE_H
 
 #define ESP32C3_SYS_TABLE_NAME "esp32c3_sys"
-#define ESP32C3_SYS_ENTRY_COUNT 8u
+#define ESP32C3_SYS_ENTRY_COUNT 6u
 
 /* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
 #define ESP32C3_SYS_TABLE_INIT \
     {"延时毫秒", n_sys_delay, 1u, 1u, 0u, 0u}, \
-    {"毫秒计数", n_sys_millis, 0u, 0u, 0u, 0u}, \
-    {"微秒计数", n_sys_micros, 0u, 0u, 0u, 0u}, \
     {"休眠毫秒", n_sys_light_sleep, 1u, 1u, 0u, 0u}, \
     {"深睡秒", n_sys_deep_sleep, 1u, 1u, 0u, 0u}, \
     {"深睡唤醒脚", n_sys_wake_pin, 2u, 2u, 0u, 0u}, \
@@ -262,10 +260,24 @@
 
 #endif /* BOARD_INFO_TABLE_H */
 
+/* 原生表 clock：2 项 */
+#ifndef CLOCK_TABLE_H
+#define CLOCK_TABLE_H
+
+#define CLOCK_TABLE_NAME "clock"
+#define CLOCK_ENTRY_COUNT 2u
+
+/* 在 JmNativeEntry 数组初始化处展开；名字、参数个数、C 函数名都来自同一份规格。 */
+#define CLOCK_TABLE_INIT \
+    {"毫秒计数", n_clock_ms, 0u, 0u, 0u, 0u}, \
+    {"微秒计数", n_clock_us, 0u, 0u, 0u, 0u}
+
+#endif /* CLOCK_TABLE_H */
+
 /* ---- LI073：能力探测 ----
  * `JM_NATIVE_MODULE_PROBES`：模块名 + 该模块的第一个函数名；
  * 表是整体登记、不会半截，探到一个函数就说明这块板有整张表。 */
-#define JM_NATIVE_MODULE_COUNT 15u
+#define JM_NATIVE_MODULE_COUNT 16u
 #define JM_NATIVE_MODULE_PROBES \
     {"引脚", "引脚写"}, \
     {"ADC", "ADC初始化"}, \
@@ -281,7 +293,8 @@
     {"文件", "文件读"}, \
     {"消息", "消息连接"}, \
     {"升级", "升级网址"}, \
-    {"板", "板名"}
+    {"板", "板名"}, \
+    {"时基", "毫秒计数"}
 
 /* 规格里的全部原生函数名（按模块分组）与对应的模块下标：
  * 读/调用未定义名字时，用它把「拼错了」和「这块板没登记」分开。 */
@@ -338,8 +351,6 @@
     "蓝牙状态读", \
     "蓝牙停止", \
     "延时毫秒", \
-    "毫秒计数", \
-    "微秒计数", \
     "休眠毫秒", \
     "深睡秒", \
     "深睡唤醒脚", \
@@ -369,7 +380,9 @@
     "板名", \
     "板载灯", \
     "时基单位", \
-    "能力"
+    "能力", \
+    "毫秒计数", \
+    "微秒计数"
 
 #define JM_NATIVE_KNOWN_MODULE_IDX \
     0, \
@@ -428,8 +441,6 @@
     9, \
     9, \
     9, \
-    9, \
-    9, \
     10, \
     10, \
     10, \
@@ -454,4 +465,6 @@
     14, \
     14, \
     14, \
-    14
+    14, \
+    15, \
+    15

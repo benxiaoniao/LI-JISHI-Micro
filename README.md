@@ -117,7 +117,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-firmware-esp32c3.ps1 -Examp
 - Wi-Fi 只支持 **2.4 GHz**：5G SSID 连不上，联调请用 2.4G 热点。
 - 时基用 `esp_timer`，延时/让出直接交 FreeRTOS；不移植 JMK 的 Cortex-M 切换汇编。
 - 原生模块：`网络`（扫描/连接/状态/地址/HTTP GET/断开）、`蓝牙`（BLE 广播 + GATT 读写与通知）、
-  `系统`（延时毫秒、毫秒计数、微秒计数、休眠/深睡与唤醒源）、`文件`（读写/追加/存在/列表/删除，LittleFS）、
+  `系统`（延时毫秒、休眠/深睡与唤醒源）、`时基`（毫秒计数、微秒计数，三块板同一语义）、`文件`（读写/追加/存在/列表/删除，LittleFS）、
   `时间`（SNTP 对时、格式化、时区偏移）。
   规格在 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)，头文件与语言卡同源生成。
 - 基础外设（LI047）：`导入 引脚 / ADC / 定时器 / 总线` 与 F103 同名同参数，引脚号直接用 GPIO 号 0–21

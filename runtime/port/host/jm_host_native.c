@@ -1445,6 +1445,10 @@ int jm_host_native_register(void) {
     if (jm_native_register_board_info() != 0) {
         return -1;
     }
+    /* LI075：`时基` 模块（毫秒计数 / 微秒计数），三块板语义一致。 */
+    if (jm_native_register_clock() != 0) {
+        return -1;
+    }
     if (jm_native_register(HOST_BOARD_TABLE, (uint8_t)F103_NATIVE_ENTRY_COUNT) != 0) {
         return -1;
     }

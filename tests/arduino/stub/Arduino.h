@@ -1,7 +1,7 @@
 /*
  * 主机验收用的 Arduino 兼容桩。
  *
- * 只声明砾的 Arduino 端口用到的部分（Serial / millis / delay / yield），
+ * 只声明砾的 Arduino 端口用到的部分（Serial / millis / micros / delay / yield），
  * 让 `integrations/arduino/src` 里的代码能在 PC 上原样编译、链接、运行。
  * 真机上的 Arduino.h 由 STM32duino core 提供。
  */
@@ -23,6 +23,7 @@ public:
 extern LiSerialStub Serial;
 
 unsigned long millis();
+unsigned long micros();
 void delay(unsigned long ms);
 void yield();
 

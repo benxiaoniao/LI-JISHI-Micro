@@ -37,6 +37,12 @@ unsigned long millis() {
     return (unsigned long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
 }
 
+/* LI075：Arduino 端口用 micros() 提供 `微秒计数`；桩与 millis() 共用同一个起点。 */
+unsigned long micros() {
+    auto d = std::chrono::steady_clock::now() - g_start;
+    return (unsigned long)std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+}
+
 void delay(unsigned long ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }

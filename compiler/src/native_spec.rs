@@ -167,7 +167,7 @@ pub const MODULES: &[NativeModuleSpec] = &[
         support: &[
             BoardSupport { board: "host", limits: "计数按真实毫秒差（16 位回绕）；PWM 只校验参数" },
             BoardSupport { board: "f103", limits: "计数 0–65535 ms（65.5 s 回绕）；PWM 引脚 22–25、1–10000 Hz、0–1000‰" },
-            BoardSupport { board: "esp32c3", limits: "计数为微秒（32 位、约 71.6 分钟回绕）；PWM 任意 GPIO、10 位" },
+            BoardSupport { board: "esp32c3", limits: "计数为微秒（低 28 位、约 4.5 分钟回绕）；PWM 任意 GPIO、10 位" },
         ],
         entries: &[
             NativeEntrySpec {
@@ -189,7 +189,7 @@ pub const MODULES: &[NativeModuleSpec] = &[
                 min_args: 0,
                 max_args: 0,
                 c_fn: "n_timer_count",
-                doc: "返回当前毫秒计数（0–65535，约 65.5 秒回绕，取自 SysTick 1 ms 计数）。ESP32-C3 上返回自「定时器初始化」起的微秒数（32 位，约 71.6 分钟回绕）。",
+                doc: "板特定：F103 与主机返回毫秒（0–65535，约 65.5 秒回绕，取自 SysTick 1 ms 计数）；ESP32-C3 返回自「定时器初始化」起的微秒数（只暴露低 28 位，约 4.5 分钟回绕，与 `时基` 同一口径）。**跨板测量请改用 `时基.毫秒计数` / `时基.微秒计数`（LI075，单位一致），或先问 `板.时基单位()`。**",
             },
             NativeEntrySpec {
                 name: "PWM启动",
@@ -555,20 +555,6 @@ pub const MODULES: &[NativeModuleSpec] = &[
                 doc: "延时毫秒(毫秒)：让出 CPU 睡眠指定时长，0–60000 毫秒；与「等待毫秒」的区别是这里会把时间片交给系统任务，适合轮询类实验。仅 ESP32-C3 实现。",
             },
             NativeEntrySpec {
-                name: "毫秒计数",
-                min_args: 0,
-                max_args: 0,
-                c_fn: "n_sys_millis",
-                doc: "毫秒计数()：自上电起的毫秒数（32 位，约 49 天回绕）。",
-            },
-            NativeEntrySpec {
-                name: "微秒计数",
-                min_args: 0,
-                max_args: 0,
-                c_fn: "n_sys_micros",
-                doc: "微秒计数()：自上电起的微秒数（32 位，约 71.6 分钟回绕）。做短耗时测量时用两次差值即可；跨回绕需自己判断负值。",
-            },
-            NativeEntrySpec {
                 name: "休眠毫秒",
                 min_args: 1,
                 max_args: 1,
@@ -842,6 +828,41 @@ pub const MODULES: &[NativeModuleSpec] = &[
                 max_args: 1,
                 c_fn: "n_board_has",
                 doc: "能力(模块名)：这块板上有没有这个原生模块，等价于 有模块(模块名)（LI073）；放在 板 模块里是为了和 板名/板载灯 一起读。名字写错或没登记都返回 `假`。",
+            },
+        ],
+    },
+    NativeModuleSpec {
+        name: "时基",
+        table: "clock",
+        c_prefix: "CLOCK",
+        support: &[
+            BoardSupport {
+                board: "host",
+                limits: "毫秒计数 0–268435455（约 3.1 天回绕）、分辨 1 ms；微秒计数 = 毫秒×1000（1 ms 分辨率，约 4.5 分钟回绕）",
+            },
+            BoardSupport {
+                board: "f103",
+                limits: "毫秒计数 0–268435455（约 3.1 天回绕）、分辨 1 ms；微秒计数 = 毫秒×1000（1 ms 分辨率，约 4.5 分钟回绕）",
+            },
+            BoardSupport {
+                board: "esp32c3",
+                limits: "毫秒计数 0–268435455（约 3.1 天回绕）；微秒计数是真微秒（约 4.5 分钟回绕）",
+            },
+        ],
+        entries: &[
+            NativeEntrySpec {
+                name: "毫秒计数",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_clock_ms",
+                doc: "毫秒计数()：从开机起的毫秒数。语言整数是 29 位有符号，装不下完整 32 位，所以只暴露低 28 位：范围 0–268435455，约 3.1 天回绕。三块板语义与回绕一致，跨板测量用它，别用 `定时器计数`（那个单位随板变）。",
+            },
+            NativeEntrySpec {
+                name: "微秒计数",
+                min_args: 0,
+                max_args: 0,
+                c_fn: "n_clock_us",
+                doc: "微秒计数()：从开机起的微秒数，同样只暴露低 28 位（0–268435455，约 4.5 分钟回绕）。ESP32-C3 是真微秒；F103 与主机由毫秒×1000 得来，分辨率 1 ms。用差值测量，间隔务必短于回绕周期。",
             },
         ],
     },

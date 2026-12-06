@@ -59,3 +59,12 @@ int32_t jm_port_board_led(void) {
 const char *jm_port_board_tick_unit(void) {
     return "毫秒";
 }
+
+/* LI075：统一时基。主机用真实毫秒；微秒按毫秒×1000（分辨率 1 ms）。 */
+uint32_t jm_port_millis32(void) {
+    return jm_port_millis();
+}
+
+uint32_t jm_port_micros32(void) {
+    return jm_port_millis() * 1000u;
+}

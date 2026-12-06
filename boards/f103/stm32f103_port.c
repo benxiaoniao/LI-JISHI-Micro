@@ -1741,3 +1741,14 @@ const char *jm_port_board_tick_unit(void)
 {
     return "毫秒";
 }
+
+/* LI075：统一时基。SysTick 1 ms 计数直接当毫秒；微秒按毫秒×1000（分辨率 1 ms）。 */
+uint32_t jm_port_millis32(void)
+{
+    return jm_port_millis();
+}
+
+uint32_t jm_port_micros32(void)
+{
+    return jm_port_millis() * 1000u;
+}

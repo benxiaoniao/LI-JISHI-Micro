@@ -38,3 +38,12 @@ extern "C" int32_t jm_port_board_led(void) {
 extern "C" const char *jm_port_board_tick_unit(void) {
     return "毫秒";
 }
+
+/* LI075：统一时基。Arduino 的 millis()/micros() 直接对应。 */
+extern "C" uint32_t jm_port_millis32(void) {
+    return (uint32_t)millis();
+}
+
+extern "C" uint32_t jm_port_micros32(void) {
+    return (uint32_t)micros();
+}

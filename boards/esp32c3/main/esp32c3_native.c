@@ -1321,22 +1321,6 @@ static int n_sys_delay(JmStateRef st, const JmValue *args, uint8_t nargs, JmValu
     return JM_NATIVE_OK;
 }
 
-static int n_sys_millis(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
-    (void)st;
-    (void)args;
-    (void)nargs;
-    *out = jm_value_int((int32_t)port_uptime_ms());
-    return JM_NATIVE_OK;
-}
-
-static int n_sys_micros(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
-    (void)st;
-    (void)args;
-    (void)nargs;
-    *out = jm_value_int((int32_t)esp_timer_get_time());
-    return JM_NATIVE_OK;
-}
-
 static int n_sys_light_sleep(JmStateRef st, const JmValue *args, uint8_t nargs, JmValue *out) {
     int32_t ms = 0;
     if (nargs != 1) {
@@ -1614,7 +1598,9 @@ static int n_timer_count(JmStateRef st, const JmValue *args, uint8_t nargs, JmVa
         *out = jm_value_int(0);
         return JM_NATIVE_OK;
     }
-    *out = jm_value_int((int32_t)(esp_timer_get_time() - s_timer_base));
+    /* LI075：语言整数是 29 位，只暴露低 28 位（与 `时基` 同一口径），
+     * 否则开机约 268 秒后这里会返回 空、参与运算报 E010。 */
+    *out = jm_value_int((int32_t)((esp_timer_get_time() - s_timer_base) & 0x0FFFFFFF));
     return JM_NATIVE_OK;
 }
 
@@ -2371,6 +2357,10 @@ static const JmNativeEntry BUS_TABLE[] = {
 int esp32c3_native_register(void) {
     /* LI074：`板` 模块（板名/板载灯/时基单位/能力），值与实现都在运行时，三块板共用。 */
     if (jm_native_register_board_info() != 0) {
+        return -1;
+    }
+    /* LI075：`时基` 模块（毫秒计数 / 微秒计数），三块板语义一致。 */
+    if (jm_native_register_clock() != 0) {
         return -1;
     }
     if (jm_native_register(NET_TABLE, (uint8_t)ESP32C3_NET_ENTRY_COUNT) != 0) {

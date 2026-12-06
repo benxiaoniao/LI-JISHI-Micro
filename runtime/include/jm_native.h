@@ -99,6 +99,13 @@ int jm_native_register(const JmNativeEntry *entries, uint8_t count);
  */
 int jm_native_register_board_info(void);
 
+/*
+ * LI075：登记 `时基` 模块（毫秒计数 / 微秒计数），三块板语义一致，
+ * 值来自端口的 jm_port_millis32 / jm_port_micros32；语言整数只有 29 位，
+ * 实现只暴露低 28 位（0–268435455），回绕周期由此固定。返回 0 成功，-1 失败。
+ */
+int jm_native_register_clock(void);
+
 /* 已登记的 ABI 版本（用于包管理器做兼容判断） */
 unsigned jm_native_abi_version(void);
 
