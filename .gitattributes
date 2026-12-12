@@ -8,3 +8,7 @@
 *.h text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
+
+# GitHub 语言识别（Linguist）：.jsh 被归为 Java 的扩展名，先排除出语言统计
+# 将来 Linguist 收录「基石」后删掉下面这一行即可恢复
+*.jsh linguist-detectable=false
