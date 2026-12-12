@@ -32,7 +32,7 @@ use std::path::PathBuf;
 use std::process::exit;
 
 fn usage() {
-    eprintln!("用法：micc <输入.jsh> [-o 输出.jmb] [--dump] [--strip-debug] [--no-assert] [--strict-type] [--no-super]");
+    eprintln!("用法：micc <输入.jsh> [-o 输出.jmb] [--dump] [--strip-debug] [--no-assert] [--strict-type] [--no-super] [--板 host|f103|esp32c3]");
     eprintln!("      micc pack [--目录 <包目录>] [-o 输出] [--离线] [--strip-debug] [--no-assert] [--strict-type] [--no-super] [--归档]");
     eprintln!("      micc install [--目录 <包目录>] [--索引 <索引文件|URL>] [--离线] [--公钥 <allowed_signers>] [--签名身份 <名字>]");
     eprintln!("      micc add <名字>[@约束] [--路径 <目录>] [--目录 <包目录>] [--索引 <索引|URL>] [--离线]  # 加依赖并写锁");
@@ -512,6 +512,7 @@ fn main() {
     let mut no_assert = false;
     let mut strict_type = false;
     let mut super_ops = true;
+    let mut board: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -528,6 +529,23 @@ fn main() {
             "--no-assert" => no_assert = true,
             "--strict-type" => strict_type = true,
             "--no-super" => super_ops = false,
+            // LI076：按板做编译期门禁（只看导入的模块是否被这块板支持）。
+            "--板" | "--board" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                    exit(2);
+                }
+                if native_spec::board_name(&args[i]).is_none() {
+                    eprintln!(
+                        "未知的板「{}」；可用：{}",
+                        args[i],
+                        native_spec::board_ids()
+                    );
+                    exit(2);
+                }
+                board = Some(args[i].clone());
+            }
             "-h" | "--help" => {
                 usage();
                 return;
@@ -558,7 +576,7 @@ fn main() {
     };
 
     let file_name = pack::display_path(&input);
-    match compile_source_opts(&src, &[file_name], !strip_debug, no_assert, strict_type, super_ops) {
+    match compile_source_opts_for(&src, &[file_name], !strip_debug, no_assert, strict_type, super_ops, board.as_deref()) {
         Ok((enc, dump_text)) => {
             if dump {
                 print!("{}", dump_text);
@@ -598,6 +616,19 @@ pub(crate) fn compile_source_opts(
     strict_type: bool,
     super_ops: bool,
 ) -> Result<(writer::Encoded, String), error::CompileError> {
+    compile_source_opts_for(src, files, with_debug, no_assert, strict_type, super_ops, None)
+}
+
+/// 同上，但可指定目标板（LI076）：`Some(board)` 时按能力矩阵拒绝这块板没有的模块。
+pub(crate) fn compile_source_opts_for(
+    src: &str,
+    files: &[String],
+    with_debug: bool,
+    no_assert: bool,
+    strict_type: bool,
+    super_ops: bool,
+    board: Option<&str>,
+) -> Result<(writer::Encoded, String), error::CompileError> {
     let tokens = lexer::tokenize(src)?;
     let mut p = parser::Parser::new(tokens);
     let stmts = p.parse_program()?;
@@ -606,7 +637,15 @@ pub(crate) fn compile_source_opts(
     } else {
         vec![(0usize, stmts.len(), 0u8)]
     };
-    let prog = codegen::compile(&stmts, files.to_vec(), &spans, no_assert, strict_type, super_ops)?;
+    let prog = codegen::compile(
+        &stmts,
+        files.to_vec(),
+        &spans,
+        no_assert,
+        strict_type,
+        super_ops,
+        board,
+    )?;
     let text = writer::disassemble(&prog);
     let enc = writer::write(&prog, with_debug)?;
     Ok((enc, text))

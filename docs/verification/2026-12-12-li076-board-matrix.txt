@@ -1,0 +1,75 @@
+# LI076 验证：跨板编译矩阵（`--板` + 矩阵回归）— 2026-12-12
+
+配套：`docs/路径图.md` LI076；实现 `compiler/src/native_spec.rs`（按板查支持）、
+`compiler/src/codegen.rs`（导入门禁 + E154）、`compiler/src/main.rs`（`--板` 参数）、
+`compiler/src/error.rs`（E154 登记）、新工具 `tools/test-board-matrix.ps1`。
+
+## 1. 做了什么
+
+### 1.1 `micc --板`
+
+```powershell
+micc examples/board/蓝牙实验.jsh -o build/蓝牙实验.jmb --板 esp32c3   # 通过
+micc examples/board/蓝牙实验.jsh -o build/蓝牙实验.jmb --板 f103      # E154
+```
+
+- 取值 `host` / `f103` / `esp32c3`；未知 id 是用法错误（退出码 2），并列出可用 id。
+- 校验对象是**顶层 `导入`**：模块整表登记、不会半截，所以不逐函数查。
+- 不支持时报新错误码 **E154**，提示里列出这块板支持的模块：
+
+```
+1:1 错误[E154] 模块「蓝牙」在「STM32F103C8T6」上不可用
+  提示：这块板支持：引脚、ADC、定时器、队列、信号量、外部中断、总线、时间、板、时基；
+        不写 --板 时仍生成通用字节码（运行期用 有模块 判断）
+```
+
+- 不写 `--板` 时行为完全不变；`--板` 不裁字节码、不改 `.jmb`、不生成板专用产物。
+- 数据来源是 `native_spec.rs` 的 `support`，与 `--caps` / 能力矩阵 / 板级登记同源。
+- E154 已进 `COMPILE_CODES`，语言卡自动收录；`--check-langcard` 的「源码字面量 ↔ 登记表」互查也已覆盖。
+
+### 1.2 `tools/test-board-matrix.ps1`
+
+- 覆盖 `examples/*.jsh` 与 `examples/board/*.jsh`，共 **76 个**示例 × 3 目标。
+- 输出一张表（`示例 / host / f103 / esp32c3 / 判定`），并写/比对入库快照
+  `tools/board-matrix.snapshot.txt`（每行「路径 + 三块板结果」）。
+- 判定规则：`E154` = 这块板不支持（正常）；出现**其它错误码** = 示例本身坏了（失败）；
+  没有任何板能编也是失败。
+- 排序用 `[StringComparer]::Ordinal`（不是 `Sort-Object`）：Windows / Linux / macOS 的中文
+  区域顺序不同，用区域排序会让同一份仓库在三个系统上产出不同快照。
+- `-WriteSnapshot` 才更新快照；默认只比对，漂移时打印第一处不同的行并提示重跑。
+
+## 2. 矩阵结果（2026-12-12，本地实测）
+
+**76 个示例：通用 55 / 板专用 21。**
+
+| 只在这些板能编 | 示例 |
+|---|---|
+| 仅 esp32c3 | `board/蓝牙实验`、`board/蓝牙吞吐`、`board/蓝牙状态`、`board/消息实验`、`board/HTTP请求`、`board/OTA实验`、`board/休眠实验`、`board/唤醒` |
+| host + esp32c3 | `board/网络实验`、`board/文件`、`board/文件持久`、`board/时间`、`board/OTA回滚` |
+| host + f103 | `外部中断`、`外部中断_扩展线`、`数据采集器`、`任务队列`、`跨任务异常`、`队列`、`队列销毁`、`board/PA0边沿` |
+
+符合能力矩阵：`蓝牙 / 系统 / 消息` 只有 C3；`网络 / 文件 / 消息 / 升级` 在 F103 上没有（`时间`
+本身三块板都有，但 `board/时间.jsh` 同时导入了 `网络` 做 SNTP，所以 F103 被 E154 拦下）；
+`队列 / 信号量 / 外部中断` 只有 host + f103。
+
+## 3. 回归
+
+| 套件 | 结果 |
+|---|---|
+| `tools/test-board-matrix.ps1` | **通过**（76 示例；与快照逐行一致） |
+| `tools/build.ps1` 全量 | 通过（已把矩阵接在 `test-caps` 之后；CI 的 windows 与跨平台 job 都会跑到） |
+| `tools/test.ps1` | 79/79 |
+| `tools/test-errors.ps1` | 失败 0 |
+| `tools/test-caps.ps1` | 8/8（16 模块 / 83 函数，未变） |
+| `cargo test --release` | 5/5 |
+| `--check-native` / `--check-langcard` / `--check-caps` | 全过（语言卡重新生成，含 E154） |
+
+**代价**：不改运行期、不改 JMB / 操作码 / ABI、不改任何固件，F103 / C3 体积与上一版一致；
+编译器多一个参数与一段导入校验，工具多一个脚本与一份快照。
+
+## 4. 未覆盖
+
+- 只查**模块级**支持：模块内的函数是整表登记，所以 `--板` 不区分「同模块里某个函数在某块板上更弱」
+  （这类差异写在能力矩阵的 `limits` 里，运行期由端口实现保证）。
+- `micc pack` 还没有 `--板`：包是多文件合并、目标板属于打包者选择，本轮只做单文件编译门禁。
+- 矩阵只编译不运行：运行期能力差异仍靠 `有模块` / `有函数` 与 E040（LI073），矩阵不替代上板验证。

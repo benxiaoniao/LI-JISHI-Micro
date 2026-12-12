@@ -113,6 +113,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "原生导入回归失败" }
         & (Join-Path $PSScriptRoot "test-caps.ps1")
         if ($LASTEXITCODE -ne 0) { throw "能力矩阵回归失败" }
+        & (Join-Path $PSScriptRoot "test-board-matrix.ps1")
+        if ($LASTEXITCODE -ne 0) { throw "跨板编译矩阵回归失败" }
         & (Join-Path $PSScriptRoot "test-fs.ps1")
         if ($LASTEXITCODE -ne 0) { throw "文件表回归失败" }
         & (Join-Path $PSScriptRoot "test-time.ps1")

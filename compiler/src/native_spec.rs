@@ -893,6 +893,34 @@ pub fn module_names() -> String {
         .join("、")
 }
 
+/// 板 id 的显示名（`--板` 的错误提示与矩阵表头用）；未知 id 返回 None。
+pub fn board_name(id: &str) -> Option<&'static str> {
+    BOARDS.iter().find(|b| b.id == id).map(|b| b.name)
+}
+
+/// 全部板 id（按规格顺序），用于「可用：…」提示。
+pub fn board_ids() -> String {
+    BOARDS.iter().map(|b| b.id).collect::<Vec<_>>().join("、")
+}
+
+/// 这块板是否支持某个原生模块。LI076：`micc --板` 的编译期门禁读这里，
+/// 与 `--caps` / 能力矩阵 / 板级登记走同一份 `support`。
+pub fn module_supported_on(module_name: &str, board: &str) -> bool {
+    module(module_name)
+        .map(|m| m.support.iter().any(|s| s.board == board))
+        .unwrap_or(false)
+}
+
+/// 这块板支持的原生模块名（保持规格顺序），用于「这块板支持：…」提示。
+pub fn supported_module_names(board: &str) -> String {
+    MODULES
+        .iter()
+        .filter(|m| m.support.iter().any(|s| s.board == board))
+        .map(|m| m.name)
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 /// 在已导入的模块里找与 `name` 只差一个字的函数，用于拼错提示。
 pub fn suggest(
     name: &str,

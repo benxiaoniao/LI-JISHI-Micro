@@ -1881,6 +1881,7 @@ pub fn compile(
     no_assert: bool,
     strict_type: bool,
     super_ops: bool,
+    board: Option<&str>,
 ) -> Result<Program> {
     // 先汇总顶层导入：`导入 模块` 是纯编译期声明，不生成字节码，
     // 但模块里的原生名字会进入本文件的名字作用域（供静态检查）。
@@ -1913,6 +1914,23 @@ pub fn compile(
                     stdlib_spec::module_names()
                 )));
             };
+            // LI076：`--板` 时按能力矩阵做编译期门禁。模块是整体登记的，
+            // 所以只查导入就够；板差异仍只留在规格里，不写进用户源码。
+            if let Some(board) = board {
+                if !native_spec::module_supported_on(m, board) {
+                    let shown = native_spec::board_name(board).unwrap_or(board);
+                    return Err(CompileError::new(
+                        "E154",
+                        s.line,
+                        1,
+                        format!("模块「{}」在「{}」上不可用", m, shown),
+                    )
+                    .with_hint(format!(
+                        "这块板支持：{}；不写 --板 时仍生成通用字节码（运行期用 有模块 判断）",
+                        native_spec::supported_module_names(board)
+                    )));
+                }
+            }
             for e in spec.entries {
                 imported.insert(e.name.to_string());
             }

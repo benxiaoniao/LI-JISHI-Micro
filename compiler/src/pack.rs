@@ -297,6 +297,7 @@ fn do_pack(args: &[String]) -> Result<()> {
         opts.no_assert,
         opts.strict_type,
         opts.super_ops,
+        None,
     )?;
 
     let class_fields = pack_merge::class_field_counts(&merged.stmts);
