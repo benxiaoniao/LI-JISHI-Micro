@@ -13,6 +13,7 @@ use crate::pack_merge::{self, Unit};
 use crate::pack_resolve::{self, Resolved, Tree};
 use crate::parser::Parser;
 use crate::stdlib_spec;
+use crate::vm_spec;
 use crate::writer;
 use crate::zip;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,8 @@ struct Opts {
     archive: bool,
     /// `--源码`：归档内容换成源码包（`砾包.toml` + `.jsh`），供 `micc install` 消费。
     source_archive: bool,
+    /// LI078：`--板`。给了就按能力矩阵校验合并后的全部 `导入`；只在源码包上生效。
+    board: Option<String>,
 }
 
 fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opts> {
@@ -57,6 +60,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opt
     let mut index = None;
     let mut pubkey = None;
     let mut identity = String::from("li");
+    let mut board: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -105,6 +109,21 @@ fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opt
             "--no-assert" => no_assert = true,
             "--strict-type" => strict_type = true,
             "--no-super" => super_ops = false,
+            // LI078：包级按板门禁（只对 `micc pack` 有效；归档 / 安装 / hash 不接受）。
+            "--板" | "--board" if allow_out => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(usage_err("--板 后面要跟 host / f103 / esp32c3"));
+                }
+                if native_spec::board_name(&args[i]).is_none() {
+                    return Err(usage_err(format!(
+                        "未知的板「{}」；可用：{}",
+                        args[i],
+                        native_spec::board_ids()
+                    )));
+                }
+                board = Some(args[i].clone());
+            }
             "-h" | "--help" => {
                 return Err(usage_err("micc pack / micc install / micc hash / micc verify"))
             }
@@ -125,6 +144,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_index: bool) -> Result<Opt
         identity,
         archive,
         source_archive,
+        board,
     })
 }
 
@@ -175,6 +195,12 @@ fn do_hash(args: &[String]) -> Result<()> {
 fn do_pack(args: &[String]) -> Result<()> {
     let opts = parse_opts(args, true, false)?;
     let tree = load_tree(&opts)?;
+    // LI078：`--板` 只对需要编译的源码包有意义——`--源码` 归档与二进制包没有可校验的源码。
+    if opts.board.is_some() && (opts.source_archive || tree.root.manifest.product.is_some()) {
+        return Err(usage_err(
+            "`--板` 只校验需要编译的源码包；`--源码` 归档 / 二进制包没有源码，去掉 --板",
+        ));
+    }
     if opts.source_archive {
         return pack_source_archive(&opts, &tree);
     }
@@ -286,6 +312,83 @@ fn do_pack(args: &[String]) -> Result<()> {
             .with_hint(format!(
                 "在需要它的包的 砾包.toml 里写：原生 = [\"{}\"]",
                 m
+            )));
+        }
+    }
+
+    // LI078：包级按板门禁。板范围 = 所有包（含依赖）`目标板` 声明的交集；
+    // 谁都没声明 = 不限定。`--板` 必须落在交集里，否则直接拒绝。
+    // 只查原生模块：标准库与 VM 内的 `任务` 与板无关。排序后再报，保证同一份包错误稳定。
+    let all_pkgs = tree.deps.iter().chain(std::iter::once(&tree.root));
+    let mut allowed: Option<Vec<&'static str>> = None;
+    for pkg in tree.deps.iter().chain(std::iter::once(&tree.root)) {
+        let decl = &pkg.manifest.target_boards;
+        if decl.is_empty() {
+            continue;
+        }
+        let this: Vec<&'static str> = native_spec::BOARDS
+            .iter()
+            .map(|b| b.id)
+            .filter(|id| decl.iter().any(|d| d == id))
+            .collect();
+        allowed = Some(match allowed {
+            None => this,
+            Some(prev) => prev.into_iter().filter(|id| this.contains(id)).collect(),
+        });
+    }
+    if let Some(v) = &allowed {
+        if v.is_empty() {
+            return Err(usage_err(
+                "各包声明的 目标板 没有交集——这棵包树在任何一块板上都跑不全；先改 砾包.toml 的 目标板",
+            ));
+        }
+    }
+    let allowed = allowed.unwrap_or_default();
+    let mut boards_to_check: Vec<&str> = Vec::new();
+    if let Some(board) = opts.board.as_deref() {
+        if !allowed.is_empty() && !allowed.contains(&board) {
+            let blocker = all_pkgs
+                .clone()
+                .find(|p| {
+                    !p.manifest.target_boards.is_empty()
+                        && !p.manifest.target_boards.iter().any(|d| d == board)
+                })
+                .map(|p| p.manifest.name.clone())
+                .unwrap_or_else(|| tree.root.manifest.name.clone());
+            return Err(usage_err(format!(
+                "包「{}」的 目标板 不含「{}」（全部声明取交集：{}）；改清单或去掉 --板",
+                blocker,
+                board,
+                allowed.join("、")
+            )));
+        }
+        boards_to_check.push(board);
+    } else {
+        boards_to_check.extend(allowed.iter().map(|s| *s));
+    }
+    let mut imported: Vec<&str> = imports.iter().map(|s| s.as_str()).collect();
+    imported.sort();
+    for board in boards_to_check {
+        for m in &imported {
+            if stdlib_spec::module(m).is_some() || *m == vm_spec::TASK_MODULE {
+                continue;
+            }
+            if native_spec::module_supported_on(m, board) {
+                continue;
+            }
+            let shown = native_spec::board_name(board).unwrap_or(board);
+            return Err(CompileError::new(
+                "E154",
+                1,
+                1,
+                format!(
+                    "包「{}」不能在「{}」上运行：模块「{}」不可用",
+                    tree.root.manifest.name, shown, m
+                ),
+            )
+            .with_hint(format!(
+                "这块板支持：{}；如果包只面向部分板，把砾包.toml 的 目标板 改成实际支持的板",
+                native_spec::supported_module_names(board)
             )));
         }
     }

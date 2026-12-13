@@ -586,6 +586,95 @@ try {
     $r = Invoke-Pack (Join-Path $root8 "应用")
     Check "native 并集：依赖声明的模块被合并" (($r.code -eq 0) -and $r.out.Contains("原生并集：引脚")) $r.out
 
+    # ---------- LI078：包级按板门禁 ----------
+    $rootB = Join-Path $sandbox "按板打包"
+    $bToml = @"
+[包]
+名字 = "蓝牙工具"
+版本 = "1.0.0"
+原生 = ["蓝牙"]
+"@
+    $bSrc = @"
+导入 蓝牙
+打印("x")
+"@
+    $bDir = Join-Path $rootB "普通"
+    New-Pkg $bDir $bToml $bSrc
+    $o = (& $micc pack --目录 $bDir 2>&1 | Out-String)
+    Check "按板：不写 --板 时行为不变（通用字节码）" ($LASTEXITCODE -eq 0) $o
+    $o = (& $micc pack --目录 $bDir --板 f103 2>&1 | Out-String)
+    Check-Error "按板：--板 f103 → E154" @{ code = $LASTEXITCODE; out = $o } "E154" "蓝牙"
+    $o = (& $micc pack --目录 $bDir --板 esp32c3 2>&1 | Out-String)
+    Check "按板：--板 esp32c3 通过" ($LASTEXITCODE -eq 0) $o
+
+    $c3Toml = @"
+[包]
+名字 = "蓝牙工具"
+版本 = "1.0.0"
+原生 = ["蓝牙"]
+目标板 = ["esp32c3"]
+"@
+    $c3Dir = Join-Path $rootB "声明c3"
+    New-Pkg $c3Dir $c3Toml $bSrc
+    $o = (& $micc pack --目录 $c3Dir 2>&1 | Out-String)
+    Check "目标板：声明的板校验通过（不写 --板）" ($LASTEXITCODE -eq 0) $o
+    $o = (& $micc pack --目录 $c3Dir --板 f103 2>&1 | Out-String)
+    Check-Error "目标板：--板 不在声明里 → E125" @{ code = $LASTEXITCODE; out = $o } "E125" "不含"
+
+    $badToml = @"
+[包]
+名字 = "蓝牙工具"
+版本 = "1.0.0"
+原生 = ["蓝牙"]
+目标板 = ["host", "f103"]
+"@
+    $badDir = Join-Path $rootB "声明错"
+    New-Pkg $badDir $badToml $bSrc
+    $o = (& $micc pack --目录 $badDir 2>&1 | Out-String)
+    Check-Error "目标板：声明的板不支持导入 → E154" @{ code = $LASTEXITCODE; out = $o } "E154" "主机"
+
+    $unkToml = @"
+[包]
+名字 = "甲"
+版本 = "1.0.0"
+目标板 = ["gd32"]
+"@
+    $unkDir = Join-Path $rootB "未知板"
+    New-Pkg $unkDir $unkToml "打印(`"x`")"
+    $o = (& $micc pack --目录 $unkDir 2>&1 | Out-String)
+    Check-Error "目标板：未知板 → E125" @{ code = $LASTEXITCODE; out = $o } "E125" "gd32"
+
+    # 依赖包的目标板也约束整包（声明取交集）
+    $depToml = @"
+[包]
+名字 = "蓝牙底座"
+版本 = "1.0.0"
+原生 = ["蓝牙"]
+目标板 = ["esp32c3"]
+"@
+    $depSrc = @"
+导入 蓝牙
+
+函数 已连()：
+    返回 蓝牙已连接()
+"@
+    New-Pkg (Join-Path $rootB "底座") $depToml $depSrc
+    $appToml = @"
+[包]
+名字 = "应用"
+版本 = "1.0.0"
+
+[依赖]
+蓝牙底座 = { 路径 = "../底座", 版本 = "^1.0.0" }
+"@
+    $appDir = Join-Path $rootB "应用"
+    New-Pkg $appDir $appToml "打印(`"app`")"
+    $o = (& $micc pack --目录 $appDir --板 host 2>&1 | Out-String)
+    Check-Error "目标板：依赖声明的板也约束整包 → E125" @{ code = $LASTEXITCODE; out = $o } "E125" "蓝牙底座"
+    $o = (& $micc pack --目录 $appDir 2>&1 | Out-String)
+    Check "目标板：依赖声明 c3 时整包按 c3 校验通过" ($LASTEXITCODE -eq 0) $o
+
+
     # ---------- 9. 依赖包顶层出现可执行语句（E127） ----------
     $root9 = Join-Path $sandbox "顶层语句"
     $toml = @"

@@ -98,6 +98,8 @@ pub struct Manifest {
     pub version: Version,
     pub entry: String,
     pub native_mods: Vec<String>,
+    /// LI078：包声明能在哪些板上运行（空 = 不限定，沿用「打包不按板校验」）。
+    pub target_boards: Vec<String>,
     pub native_abi: u8,
     pub bytecode_limit: usize,
     pub heap_budget: usize,
@@ -342,6 +344,7 @@ pub fn parse_manifest(path: &Path, text: &str) -> Result<Manifest> {
     // 有值 = 二进制包（只发预编译产物，不带源码）。
     let mut product: Option<String> = None;
     let mut native_mods: Vec<String> = Vec::new();
+    let mut target_boards: Vec<String> = Vec::new();
     let mut native_abi: Option<u8> = None;
     let mut bytecode_limit: Option<usize> = None;
     let mut heap_budget: Option<usize> = None;
@@ -424,6 +427,37 @@ pub fn parse_manifest(path: &Path, text: &str) -> Result<Manifest> {
                 }
                 "原生" => {
                     native_mods = as_array(path, line_no, &key, value)?;
+                }
+                "目标板" => {
+                    let list = as_array(path, line_no, &key, value)?;
+                    if list.is_empty() {
+                        return Err(err(
+                            path,
+                            line_no,
+                            "目标板 不能是空数组；不写这一项表示不限定板子",
+                        ));
+                    }
+                    for b in &list {
+                        if crate::native_spec::board_name(b).is_none() {
+                            return Err(err(
+                                path,
+                                line_no,
+                                format!(
+                                    "目标板「{}」不是已知板；可用：{}",
+                                    b,
+                                    crate::native_spec::board_ids()
+                                ),
+                            ));
+                        }
+                        if target_boards.contains(b) {
+                            return Err(err(
+                                path,
+                                line_no,
+                                format!("目标板「{}」重复声明", b),
+                            ));
+                        }
+                        target_boards.push(b.clone());
+                    }
                 }
                 other => {
                     return Err(err(
@@ -531,6 +565,7 @@ pub fn parse_manifest(path: &Path, text: &str) -> Result<Manifest> {
         version,
         entry: entry.unwrap_or_else(|| DEFAULT_ENTRY.to_string()),
         native_mods,
+        target_boards,
         native_abi: native_abi.unwrap_or(crate::native_spec::NATIVE_ABI_VERSION),
         bytecode_limit: bytecode_limit.unwrap_or(DEFAULT_BYTECODE_LIMIT),
         heap_budget: heap_budget.unwrap_or(DEFAULT_HEAP_BUDGET),

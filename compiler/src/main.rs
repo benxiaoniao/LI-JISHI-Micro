@@ -33,7 +33,7 @@ use std::process::exit;
 
 fn usage() {
     eprintln!("用法：micc <输入.jsh> [-o 输出.jmb] [--dump] [--strip-debug] [--no-assert] [--strict-type] [--no-super] [--板 host|f103|esp32c3]");
-    eprintln!("      micc pack [--目录 <包目录>] [-o 输出] [--离线] [--strip-debug] [--no-assert] [--strict-type] [--no-super] [--归档]");
+    eprintln!("      micc pack [--目录 <包目录>] [-o 输出] [--离线] [--strip-debug] [--no-assert] [--strict-type] [--no-super] [--归档] [--板 host|f103|esp32c3]");
     eprintln!("      micc install [--目录 <包目录>] [--索引 <索引文件|URL>] [--离线] [--公钥 <allowed_signers>] [--签名身份 <名字>]");
     eprintln!("      micc add <名字>[@约束] [--路径 <目录>] [--目录 <包目录>] [--索引 <索引|URL>] [--离线]  # 加依赖并写锁");
     eprintln!("      micc remove <名字> [--目录 <包目录>] [--离线]                              # 删依赖并重写锁");
