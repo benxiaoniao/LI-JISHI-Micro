@@ -1,10 +1,11 @@
 //! LI072：板卡能力矩阵。
 //!
 //! 唯一事实来源是 [`crate::native_spec`] 里每个模块的 `support`（哪块板支持、硬边界是什么）。
-//! 这里把它渲染成两份入库产物：
+//! 这里把它渲染成三份入库产物：
 //!
 //! - `docs/能力矩阵.md`：人看的三列对照表 + 每模块边界；
-//! - `spec/capabilities.json`：机器读，给后续的能力探测（LI073）、跨板矩阵回归（LI076）
+//! - `docs/板能力.md`：按板一页（LI077），每块板支持哪些模块、硬边界、缺哪些；
+//! - `spec/capabilities.json`：机器读，给能力探测（LI073）、跨板矩阵回归（LI076）
 //!   与按板文档（LI077）用。
 //!
 //! 命令：`micc --caps`（打印 Markdown）、`micc --emit-caps`（写文件）、
@@ -16,6 +17,7 @@ use crate::langcard::repo_root;
 use crate::native_spec::{BoardSupport, BOARDS, MODULES};
 
 const MD_PATH: &str = "docs/能力矩阵.md";
+const BOARD_MD_PATH: &str = "docs/板能力.md";
 const JSON_PATH: &str = "spec/capabilities.json";
 
 fn supports(entry: &[BoardSupport], board: &str) -> Option<&'static str> {
@@ -26,12 +28,26 @@ fn total_functions() -> usize {
     MODULES.iter().map(|m| m.entries.len()).sum()
 }
 
+/// 这块板支持多少个模块、多少个函数。
+fn board_counts(board: &str) -> (usize, usize) {
+    let mut n = 0usize;
+    let mut f = 0usize;
+    for m in MODULES {
+        if supports(m.support, board).is_some() {
+            n += 1;
+            f += m.entries.len();
+        }
+    }
+    (n, f)
+}
+
 /// Markdown 对照表（`micc --caps` 打印的那份）。
 pub fn render_markdown() -> String {
     let mut s = String::new();
     s.push_str("# 板能力矩阵\n\n");
     s.push_str("> 生成物，勿手改。来源：`compiler/src/native_spec.rs` 每个模块的 `support`；\n");
-    s.push_str("> 改完运行 `micc --emit-caps`，CI 用 `micc --check-caps` 校验不漂移。\n\n");
+    s.push_str("> 改完运行 `micc --emit-caps`，CI 用 `micc --check-caps` 校验不漂移。\n");
+    s.push_str("> 按板看（每块板支持什么、缺什么）：[板能力.md](板能力.md)。\n\n");
     s.push_str("板子：");
     for (i, b) in BOARDS.iter().enumerate() {
         if i > 0 {
@@ -100,6 +116,78 @@ pub fn render_markdown() -> String {
     s.push_str("1. 在 `compiler/src/native_spec.rs` 给模块加表项，并在 `support` 里写清「哪块板支持 + 硬边界」；\n");
     s.push_str("2. 跑 `micc --emit-native-header` 与 `micc --emit-caps`；\n");
     s.push_str("3. `micc --check-native`、`micc --check-caps` 都过之后再提交。\n");
+    s
+}
+
+/// 按板一页（`docs/板能力.md`，LI077）：每块板支持什么、硬边界、缺什么。
+pub fn render_boards_markdown() -> String {
+    let mut s = String::new();
+    s.push_str("# 板能力（按板）\n\n");
+    s.push_str("> 生成物，勿手改。来源：`compiler/src/native_spec.rs` 每个模块的 `support`；\n");
+    s.push_str("> 改完运行 `micc --emit-caps`，CI 用 `micc --check-caps` 校验不漂移。\n");
+    s.push_str("> 三列对照见 [能力矩阵.md](能力矩阵.md)，机器读见 `spec/capabilities.json`。\n\n");
+
+    s.push_str("## 总览\n\n| 板 | id | 支持模块 | 支持函数 | 定位 |\n|---|---|---:|---:|---|\n");
+    for b in BOARDS {
+        let (n, f) = board_counts(b.id);
+        s.push_str(&format!(
+            "| {} | `{}` | {}/{} | {} | {} |\n",
+            b.name,
+            b.id,
+            n,
+            MODULES.len(),
+            f,
+            b.note
+        ));
+    }
+
+    for b in BOARDS {
+        let (n, f) = board_counts(b.id);
+        s.push_str(&format!(
+            "\n## {} · `{}`\n\n{}\n\n支持 **{}/{}** 个模块、**{}** 个函数。\n\n",
+            b.name,
+            b.id,
+            b.note,
+            n,
+            MODULES.len(),
+            f
+        ));
+        s.push_str("| 模块 | 表名 | 函数 | 硬边界 |\n|---|---|---:|---|\n");
+        for m in MODULES {
+            if let Some(limits) = supports(m.support, b.id) {
+                s.push_str(&format!(
+                    "| {} | `{}` | {} | {} |\n",
+                    m.name,
+                    m.table,
+                    m.entries.len(),
+                    limits
+                ));
+            }
+        }
+        let missing: Vec<_> = MODULES
+            .iter()
+            .filter(|m| supports(m.support, b.id).is_none())
+            .collect();
+        if !missing.is_empty() {
+            s.push_str(&format!(
+                "\n### 这块板没有的模块（{}）\n\n| 模块 | 函数 | 说明 |\n|---|---:|---|\n",
+                missing.len()
+            ));
+            for m in missing {
+                s.push_str(&format!(
+                    "| {} | {} | 未登记；`导入` 能过编译，调用在运行期报 E040 |\n",
+                    m.name,
+                    m.entries.len()
+                ));
+            }
+        }
+    }
+
+    s.push_str("\n## 怎么用\n\n");
+    s.push_str("- 编译期先问：`micc 程序.jsh --板 <id>`（LI076），这块板没有的模块报 **E154**；\n");
+    s.push_str("- 运行期再问：`有模块(\"网络\")` / `有函数(\"网络获取\")`，没有就是 `假`，分支自己处理（LI073）；\n");
+    s.push_str("- 板级别名：`板.板名()` / `板.板载灯()` / `板.时基单位()` / `板.能力(名字)`（LI074）；\n");
+    s.push_str("- 时基统一：`时基.毫秒计数()` / `时基.微秒计数()` 三块板同一口径（LI075）。\n");
     s
 }
 
@@ -181,19 +269,27 @@ fn first_diff(want: &str, got: &str) -> String {
     )
 }
 
-/// `--emit-caps`：写两份入库产物。
+/// `--emit-caps`：写三份入库产物。
 pub fn write_files() -> Result<(), String> {
     let root = repo_root();
     let md_path = root.join(MD_PATH);
+    let board_path = root.join(BOARD_MD_PATH);
     let json_path = root.join(JSON_PATH);
     if let Some(p) = json_path.parent() {
         std::fs::create_dir_all(p).map_err(|e| format!("创建目录失败：{}", e))?;
     }
     std::fs::write(&md_path, render_markdown())
         .map_err(|e| format!("写不了 {}：{}", md_path.display(), e))?;
+    std::fs::write(&board_path, render_boards_markdown())
+        .map_err(|e| format!("写不了 {}：{}", board_path.display(), e))?;
     std::fs::write(&json_path, render_json())
         .map_err(|e| format!("写不了 {}：{}", json_path.display(), e))?;
-    println!("已生成 {} 与 {}", md_path.display(), json_path.display());
+    println!(
+        "已生成 {}、{} 与 {}",
+        md_path.display(),
+        board_path.display(),
+        json_path.display()
+    );
     Ok(())
 }
 
@@ -229,8 +325,10 @@ pub fn check() -> Result<(), String> {
 
     let root = repo_root();
     let md_path = root.join(MD_PATH);
+    let board_path = root.join(BOARD_MD_PATH);
     let json_path = root.join(JSON_PATH);
     let want_md = render_markdown();
+    let want_board = render_boards_markdown();
     let want_json = render_json();
 
     let got_md = read_or_fail(&md_path, "能力矩阵 Markdown")?.replace("\r\n", "\n");
@@ -239,6 +337,14 @@ pub fn check() -> Result<(), String> {
             "{} 与规范来源不一致：{}\n请运行 micc --emit-caps 重新生成",
             md_path.display(),
             first_diff(&want_md, &got_md)
+        ));
+    }
+    let got_board = read_or_fail(&board_path, "板能力 Markdown")?.replace("\r\n", "\n");
+    if got_board != want_board {
+        return Err(format!(
+            "{} 与规范来源不一致：{}\n请运行 micc --emit-caps 重新生成",
+            board_path.display(),
+            first_diff(&want_board, &got_board)
         ));
     }
     let got_json = read_or_fail(&json_path, "能力矩阵 JSON")?.replace("\r\n", "\n");
@@ -250,11 +356,12 @@ pub fn check() -> Result<(), String> {
         ));
     }
     println!(
-        "能力矩阵通过校验：{} 个模块 / {} 块板 / {} 个函数（{}）",
+        "能力矩阵通过校验：{} 个模块 / {} 块板 / {} 个函数（{}、{}）",
         MODULES.len(),
         BOARDS.len(),
         total_functions(),
-        MD_PATH
+        MD_PATH,
+        BOARD_MD_PATH
     );
     Ok(())
 }

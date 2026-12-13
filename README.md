@@ -209,7 +209,8 @@ compiler\target\release\micc.exe --check-caps        # 校验能力矩阵没漂�
 规范来源：操作码在 [compiler/src/opcodes.rs](compiler/src/opcodes.rs)，板级原生函数在
 [compiler/src/native_spec.rs](compiler/src/native_spec.rs)（含每张表**哪块板支持、硬边界是什么**），
 内建与错误码在运行时 C 侧。能力矩阵见 [docs/能力矩阵.md](docs/能力矩阵.md)：主机 / F103 / C3 三列，
-标出每块板登记了哪些表、引脚范围、位宽与缓冲区上限；`tools/test-caps.ps1` 还会拿它和
+标出每块板登记了哪些表、引脚范围、位宽与缓冲区上限；按板看的是 [docs/板能力.md](docs/板能力.md)
+（每块板一节：支持哪些模块、硬边界、缺哪些）。`tools/test-caps.ps1` 还会拿它们和
 三块板的 `jm_native_register` 次数、原生表头的 `ENTRY_COUNT` 对一遍，防止板级偷偷多登记。
 
 语言侧用两个内建查同一份矩阵：`有模块("网络")`、`有函数("网络获取")`（查运行期已登记的原生表，
@@ -226,6 +227,9 @@ C3 **11/14**（蓝牙 真、队列 假）。
 这块板没有的模块报 **E154**（不写 `--板` 仍是跨板通用字节码）。`tools/test-board-matrix.ps1`
 对 `examples/` 与 `examples/board/` 的 76 个示例各编译三次，输出「示例 × 板」表并比对入库快照，
 当前 **通用 55 / 板专用 21**，已进 `build.ps1` 与 CI。
+
+同一份能力数据也进了文档与站点：`micc site` 生成 `板/<id>.html` 每板一页（索引页有入口），
+`micc doc` 的原生模块小节写「支持：主机、F103、C3」，包站上的文档页因此自带板信息。
 
 ### 2.4 调试信息（JM10）
 

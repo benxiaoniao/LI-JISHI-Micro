@@ -1905,13 +1905,17 @@ JSON = { 路径 = "$jsonPath", 版本 = "^0.1.0" }
     Check "doc：语言卡原生模块说明并入" `
         ($md.Contains("## 原生模块（1）") -and $md.Contains("### ``引脚``（``f103_board``）") -and
          $md.Contains("``引脚写``") -and $md.Contains("推挽输出")) ""
+    # LI077：原生模块小节要写清「哪些板支持」，读者不必回仓库翻能力矩阵。
+    Check "doc：原生模块带支持板（LI077）" `
+        ($md.Contains("支持：主机（jmrun）、STM32F103C8T6、ESP32-C3")) ""
 
     $o = (& $micc doc --目录 $docLib --格式 html --语言卡 $card 2>&1 | Out-String)
     $code = $LASTEXITCODE
     $html = [IO.File]::ReadAllText((Join-Path $docLib "文档.html"), [Text.Encoding]::UTF8)
     Check "doc：HTML 自带样式并覆盖类/枚举/原生模块" `
         (($code -eq 0) -and ($html -match '<!DOCTYPE html>') -and $html.Contains("计数器") -and
-         $html.Contains("状态") -and $html.Contains("引脚写") -and $html.Contains("micc doc")) $o
+         $html.Contains("状态") -and $html.Contains("引脚写") -and $html.Contains("micc doc") -and
+         $html.Contains("支持：主机（jmrun）")) $o
 
     # 接口清单漂移：改了导出函数参数个数但没重新生成，doc 必须拒绝
     & $micc interface --目录 $docLib | Out-Null

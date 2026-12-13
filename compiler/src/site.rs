@@ -133,9 +133,27 @@ fn do_site(args: &[String]) -> Result<String> {
         pages.insert(name.clone(), rel);
     }
 
+    // 1b. 每板一页（LI077）：`板/<id>.html`，能力来自 native_spec 的 support，人看与 CI 都覆盖。
+    let board_dir = out_dir.join("板");
+    std::fs::create_dir_all(&board_dir)
+        .map_err(|e| usage_err(format!("建不了目录 {}：{}", board_dir.display(), e)))?;
+    for b in crate::native_spec::BOARDS {
+        let path = board_dir.join(format!("{}.html", b.id));
+        std::fs::write(&path, render_board_page(b).as_bytes())
+            .map_err(|e| usage_err(format!("写不了 {}：{}", path.display(), e)))?;
+    }
+
     // 2. 索引页 + 机读 JSON（字段与 `micc search --json` / index-site.ps1 对齐）。
     let index_html = render_index_page(
-        &all, &pages, &out_dir, base_dir, &source, &now, signed, &identity,
+        &all,
+        &pages,
+        &out_dir,
+        base_dir,
+        &source,
+        &now,
+        signed,
+        &identity,
+        &board_nav(),
     );
     std::fs::write(out_dir.join("index.html"), index_html.as_bytes())
         .map_err(|e| usage_err(format!("写不了 index.html：{}", e)))?;
@@ -203,6 +221,7 @@ fn render_index_page(
     now: &str,
     signed: bool,
     identity: &str,
+    board_nav: &str,
 ) -> String {
     let mut rows = String::new();
     for e in all {
@@ -258,6 +277,7 @@ fn render_index_page(
 <main>
   <h1>砾包站</h1>
   <p class="sub">数据直接来自同一份 <code>砾索引.toml</code>：站点只读索引与文档，不维护第二套包目录，也不复制包内容。</p>
+  <p class="sub">{board_nav}</p>
   <div class="bar">
     <input id="q" type="search" placeholder="按包名 / 版本 / 来源筛选…" autocomplete="off">
     <span class="badge" id="count">共 {count} 条</span>
@@ -292,8 +312,99 @@ fn render_index_page(
         count = count,
         badge = badge,
         rows = rows,
+        board_nav = board_nav,
         source = esc(source),
         now = esc(now)
+    )
+}
+
+/// 索引页上的「按板看能力」导航（LI077）。
+fn board_nav() -> String {
+    let links = crate::native_spec::BOARDS
+        .iter()
+        .map(|b| {
+            format!(
+                "<a href=\"板/{}.html\">{}</a>",
+                esc(b.id),
+                esc(b.name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("　");
+    format!("按板看能力：{}", links)
+}
+
+/// 每板一页（LI077）：这块板支持的模块、硬边界，以及缺哪些。
+fn render_board_page(b: &crate::native_spec::BoardSpec) -> String {
+    let mut rows = String::new();
+    let mut missing = String::new();
+    let mut nmod = 0usize;
+    let mut nfun = 0usize;
+    let mut nmiss = 0usize;
+    for m in crate::native_spec::MODULES {
+        match m.support.iter().find(|s| s.board == b.id) {
+            Some(sp) => {
+                nmod += 1;
+                nfun += m.entries.len();
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>\n",
+                    esc(m.name),
+                    esc(m.table),
+                    m.entries.len(),
+                    esc(sp.limits)
+                ));
+            }
+            None => {
+                nmiss += 1;
+                missing.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td class=\"muted\">未登记；<code>导入</code> 能过编译，调用在运行期报 E040</td></tr>\n",
+                    esc(m.name),
+                    m.entries.len()
+                ));
+            }
+        }
+    }
+    let missing_block = if nmiss == 0 {
+        String::new()
+    } else {
+        format!(
+            "<h2>这块板没有的模块（{nmiss}）</h2>\n<table>\n\
+<thead><tr><th>模块</th><th>函数</th><th>说明</th></tr></thead>\n<tbody>\n{missing}</tbody>\n</table>\n"
+        )
+    };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="micc site">
+<title>板能力 · {name}</title>
+<style>{style}</style>
+</head>
+<body>
+<main>
+  <h1>{name}</h1>
+  <p class="sub">{note}<br>支持 <b>{nmod}/{total}</b> 个模块、<b>{nfun}</b> 个函数（<code>{id}</code>）。</p>
+  <table>
+    <thead><tr><th>模块</th><th>表名</th><th>函数</th><th>硬边界</th></tr></thead>
+    <tbody>
+{rows}    </tbody>
+  </table>
+{missing_block}  <footer><a href="../index.html">← 返回索引</a>　能力来源：compiler/src/native_spec.rs　生成器：micc site</footer>
+</main>
+</body>
+</html>
+"#,
+        name = esc(b.name),
+        note = esc(b.note),
+        id = esc(b.id),
+        nmod = nmod,
+        total = crate::native_spec::MODULES.len(),
+        nfun = nfun,
+        rows = rows,
+        missing_block = missing_block,
+        style = STYLE
     )
 }
 

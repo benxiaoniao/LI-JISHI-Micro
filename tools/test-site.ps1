@@ -72,6 +72,21 @@ Check "index.html：列出两个包并声明索引来源" `
 Check "index.html：静态搜索（data-search + 内联过滤脚本）" `
     (($html -match 'data-search="[^"]*甲') -and ($html -match "addEventListener\('input'") -and ($html -match "共 3 条")) ""
 
+# ---------- LI077：每板一页 ----------
+$boardIds = @("host", "f103", "esp32c3")
+$missingBoardPages = @($boardIds | Where-Object { -not (Test-Path (Join-Path $site ("板/" + $_ + ".html"))) })
+Check "产物：每板一页 板/host|f103|esp32c3.html" ($missingBoardPages.Count -eq 0) ($missingBoardPages -join "、")
+$boardPageBad = @()
+foreach ($id in $boardIds) {
+    $p = Join-Path $site ("板/" + $id + ".html")
+    if (-not (Test-Path $p)) { continue }
+    $bh = Get-Content $p -Raw -Encoding UTF8
+    if (($bh -notmatch "支持 <b>\d+/\d+</b> 个模块") -or ($bh -notmatch 'href="\.\./index\.html"')) { $boardPageBad += $id }
+}
+Check "板页：写清支持模块数并链回索引" ($boardPageBad.Count -eq 0) ($boardPageBad -join "、")
+Check "索引页：三块板页都有入口" `
+    (($html -match "板/host\.html") -and ($html -match "板/f103\.html") -and ($html -match "板/esp32c3\.html")) ""
+
 $page = Get-Content $pkgA -Raw -Encoding UTF8
 Check "包页：列出两个版本并给出安装命令" `
     (($page -match "1\.0\.0") -and ($page -match "1\.1\.0") -and ($page -match "micc add 甲@1\.1\.0")) ""
@@ -83,7 +98,7 @@ foreach ($m in [regex]::Matches($page, 'href="(\.\./[^"]+)"')) {
 }
 Check "包页：归档与文档链接都能落到真实文件" $pageLinksOk ""
 
-$ext = (Select-String -Path (Join-Path $site "*.html"), $pkgA -Pattern "https?://" | Measure-Object).Count
+$ext = (Select-String -Path (Join-Path $site "*.html"), (Join-Path $site "板/*.html"), $pkgA -Pattern "https?://" | Measure-Object).Count
 Check "无外链依赖（HTML 里没有 http/https 引用）" ($ext -eq 0) ("匹配 " + $ext + " 处")
 
 $copied = @(Get-ChildItem $site -Recurse -File | Where-Object { ($_.Name -ne ".nojekyll") -and ($_.Extension -notin @(".html", ".json")) })
@@ -134,5 +149,5 @@ if ($script:fail -ne 0) {
     Write-Host ("包站回归失败：" + $script:fail + " 项")
     exit 1
 }
-Write-Host "包站回归：15/15 通过（索引 → 包页 → 文档 → 搜索；教程六包；无外链；不复制包内容）"
+Write-Host "包站回归：18/18 通过（索引 → 包页 → 文档 → 搜索；教程六包；每板一页；无外链；不复制包内容）"
 exit 0

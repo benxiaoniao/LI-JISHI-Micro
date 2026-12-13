@@ -63,8 +63,8 @@ fn usage() {
     eprintln!("      micc --langcard           # 生成 docs/语言卡.md 与 spec/langcard.json");
     eprintln!("      micc --check-langcard     # CI 校验语言卡没漂移（不一致则退出码 1）");
     eprintln!("      micc --caps [--格式 md|json] # 打印板能力矩阵（来源 native_spec.rs 的 support）");
-    eprintln!("      micc --emit-caps          # 生成 docs/能力矩阵.md 与 spec/capabilities.json");
-    eprintln!("      micc --check-caps         # CI 校验能力矩阵没漂移（不一致则退出码 1）");
+    eprintln!("      micc --emit-caps          # 生成 docs/能力矩阵.md、docs/板能力.md 与 spec/capabilities.json");
+    eprintln!("      micc --check-caps         # CI 校验能力矩阵与板能力页没漂移（不一致则退出码 1）");
 }
 
 fn read_jmb(path: &str) -> Option<Vec<u8>> {

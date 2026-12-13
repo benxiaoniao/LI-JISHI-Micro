@@ -97,6 +97,20 @@ try {
     }
     Check "能力矩阵 Markdown 总览与 JSON 一致" ($rowBad.Count -eq 0) (($rowBad -join "、") + "（改完请跑 micc --emit-caps）")
 
+    # ---------- LI077：按板一页 ----------
+    $boardDoc = Get-Content "docs/板能力.md" -Raw -Encoding UTF8
+    $boardBad = @()
+    foreach ($b in $boards) {
+        $mods = @($modules | Where-Object { @($_.support | Where-Object { $_.board -eq $b.id }).Count -gt 0 })
+        $nfun = ($mods | ForEach-Object { @($_.functions).Count } | Measure-Object -Sum).Sum
+        $head = "## " + $b.name + " · " + $tick + $b.id + $tick
+        $line = "支持 **" + $mods.Count + "/" + $modules.Count + "** 个模块、**" + $nfun + "** 个函数。"
+        if (($boardDoc -notmatch [regex]::Escape($head)) -or ($boardDoc -notmatch [regex]::Escape($line))) {
+            $boardBad += ($b.id + "：缺小节或计数不符")
+        }
+    }
+    Check "板能力页：每块板一节且模块/函数数与 JSON 一致" ($boardBad.Count -eq 0) ($boardBad -join "`n")
+
     $o = (& $micc --check-caps 2>&1 | Out-String)
     Check "--check-caps 退出码 0" (($LASTEXITCODE -eq 0) -and ($o -match "通过校验")) $o
 }
@@ -108,5 +122,5 @@ if ($script:fail -ne 0) {
     Write-Host ("能力矩阵回归失败：" + $script:fail + " 项")
     exit 1
 }
-Write-Host "能力矩阵回归：8/8 通过（JSON 结构 / 板级登记 / 表头计数 / 语言卡 / Markdown / check-caps）"
+Write-Host "能力矩阵回归：9/9 通过（JSON 结构 / 板级登记 / 表头计数 / 语言卡 / Markdown / 板能力页 / check-caps）"
 exit 0

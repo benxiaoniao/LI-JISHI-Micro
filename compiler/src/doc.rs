@@ -6,6 +6,7 @@
 
 use crate::error::{CompileError, Result};
 use crate::json::{self, Json};
+use crate::native_spec;
 use crate::pack::{self, InterfaceClass, InterfaceData};
 use std::path::{Path, PathBuf};
 
@@ -246,6 +247,21 @@ fn native_modules<'a>(data: &InterfaceData, card: Option<&'a [CardModule]>) -> V
         .collect()
 }
 
+/// 原生模块在哪些板上可用（LI077）：包文档里带一句，读者不必翻能力矩阵。
+fn board_support_text(module: &str) -> Option<String> {
+    let spec = native_spec::module(module)?;
+    let names = spec
+        .support
+        .iter()
+        .map(|s| native_spec::board_name(s.board).unwrap_or(s.board))
+        .collect::<Vec<_>>()
+        .join("、");
+    Some(format!(
+        "支持：{}（硬边界见 docs/能力矩阵.md 与 docs/板能力.md）。",
+        names
+    ))
+}
+
 fn args_text(min: i64, max: i64) -> String {
     if min == max {
         min.to_string()
@@ -329,6 +345,10 @@ fn markdown_doc(data: &InterfaceData, card: Option<&[CardModule]>) -> String {
                 out.push_str(&format!("### `{}`\n\n", module.name));
             } else {
                 out.push_str(&format!("### `{}`（`{}`）\n\n", module.name, module.table));
+            }
+            if let Some(sup) = board_support_text(&module.name) {
+                out.push_str(&sup);
+                out.push_str("\n\n");
             }
             out.push_str("| 函数 | 参数 | 说明 |\n| --- | --- | --- |\n");
             for entry in &module.entries {
@@ -433,6 +453,9 @@ fn html_doc(data: &InterfaceData, card: Option<&[CardModule]>) -> String {
                 )
             };
             body.push_str(&title);
+            if let Some(sup) = board_support_text(&module.name) {
+                body.push_str(&format!("<p class=\"rule\">{}</p>\n", esc(&sup)));
+            }
             body.push_str(
                 "<table><thead><tr><th>函数</th><th>参数</th><th>说明</th></tr></thead><tbody>\n",
             );

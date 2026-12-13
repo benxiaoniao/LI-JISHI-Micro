@@ -49,7 +49,9 @@ try {
     Write-Utf8 (Join-Path $okDir "多行.jsh") "# @期望输出: 甲`n# @期望输出: 乙`n打印(`"甲`")`n打印(`"乙`")`n"
     Write-Utf8 (Join-Path $okDir "命名.jsh") "# @名称: 别名`n打印(`"x`")`n"
 
-    $r = Run-Test @("--目录", $okDir, "--jmrun", $jmrun, "--超时", "3000")
+    # 10 s 只是挂死守卫：这几条用例正常都是毫秒级。开发机上杀毒软件扫描新进程时，
+    # 3 s 会偶发把「断言」误判成超时（实测同一用例 0.2–8 s 抖动），故放宽。
+    $r = Run-Test @("--目录", $okDir, "--jmrun", $jmrun, "--超时", "10000")
     Check "正/负/输出/编译错误四类都通过" `
         (($r.code -eq 0) -and $r.out.Contains("通过 5") -and (-not $r.out.Contains("[不通过]")) -and
          $r.out.Contains("[通过] 别名")) $r.out
