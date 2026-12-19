@@ -70,6 +70,20 @@ try {
             $fail++
         }
     }
+    # ---------- LI080：多板适配教程在三块板上都过 `--板` 门禁（F103 只需编译通过） ----------
+    $multiBoard = "教程/07-多板适配"
+    if (Test-Path $multiBoard) {
+        foreach ($board in @("host", "f103", "esp32c3")) {
+            $total++
+            & $micc pack --目录 $multiBoard --板 $board -o ("build/教程07-" + $board + ".jmb") *> $null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host ("[通过] 教程/07 --板 " + $board)
+            } else {
+                Write-Host ("[不通过] 教程/07 --板 " + $board)
+                $fail++
+            }
+        }
+    }
     # ---------- LI065：超指令默认开启，--no-super 关闭后仍与基准逐字一致 ----------
     foreach ($name in @("循环", "类")) {
         $src = "examples/" + $name + ".jsh"
