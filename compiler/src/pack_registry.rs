@@ -9,7 +9,7 @@
 
 use crate::error::{CompileError, Result};
 use crate::pack_index::{self, TempDirs, INDEX_NAME};
-use crate::pack_manifest::{Manifest, Version};
+use crate::pack_manifest::Manifest;
 use crate::pack_resolve;
 use std::path::{Component, Path, PathBuf};
 
@@ -33,11 +33,13 @@ pub fn cmd_search(args: &[String]) -> i32 {
 }
 
 /// 检索：关键词对包名做「全部包含」匹配（忽略大小写）；无关键词列出全部。
+/// LI079：`--板` 只列能在该板跑的包（声明未知的旧条目保留，不误杀）。
 fn do_search(args: &[String]) -> Result<usize> {
     let mut index: Option<String> = None;
     let mut pubkey: Option<PathBuf> = None;
     let mut identity = String::from("li");
     let mut keys: Vec<String> = Vec::new();
+    let mut board: Option<String> = None;
     let mut as_json = false;
     let mut i = 0;
     while i < args.len() {
@@ -48,6 +50,21 @@ fn do_search(args: &[String]) -> Result<usize> {
                     return Err(usage_err("--索引 后面要跟索引文件或 URL"));
                 }
                 index = Some(args[i].clone());
+            }
+            "--板" | "--board" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(usage_err("--板 后面要跟板 id"));
+                }
+                let id = args[i].clone();
+                if crate::native_spec::board_name(&id).is_none() {
+                    return Err(usage_err(format!(
+                        "不认识的板「{}」；可用：{}",
+                        id,
+                        crate::native_spec::board_ids()
+                    )));
+                }
+                board = Some(id);
             }
             "--公钥" | "--pubkey" => {
                 i += 1;
@@ -66,7 +83,7 @@ fn do_search(args: &[String]) -> Result<usize> {
             "--json" => as_json = true,
             "-h" | "--help" => {
                 return Err(usage_err(
-                    "micc search [关键词...] [--索引 <索引文件|URL>] [--公钥 <allowed_signers>] [--json]",
+                    "micc search [关键词...] [--索引 <索引文件|URL>] [--板 <host|f103|esp32c3>] [--公钥 <allowed_signers>] [--json]",
                 ))
             }
             other if other.starts_with('-') => {
@@ -89,9 +106,18 @@ fn do_search(args: &[String]) -> Result<usize> {
     for list in idx.by_name.values() {
         for e in list {
             let name = e.name.to_lowercase();
-            if keys.iter().all(|k| name.contains(k)) {
-                hits.push(e);
+            if !keys.iter().all(|k| name.contains(k)) {
+                continue;
             }
+            if let Some(b) = &board {
+                // 声明未知（旧索引）的条目无法判断，保留；只有明确不支持的才排除。
+                if let Some(boards) = e.runnable_boards() {
+                    if !boards.iter().any(|x| x == b) {
+                        continue;
+                    }
+                }
+            }
+            hits.push(e);
         }
     }
     if hits.is_empty() {
@@ -107,7 +133,10 @@ fn do_search(args: &[String]) -> Result<usize> {
         } else {
             format!("关键词：{}", keys.join(" "))
         };
-        println!("没有匹配的包（{}）", what);
+        match &board {
+            Some(b) => println!("没有能在「{}」上跑的包（{}）", b, what),
+            None => println!("没有匹配的包（{}）", what),
+        }
         return Ok(0);
     }
 
@@ -117,9 +146,17 @@ fn do_search(args: &[String]) -> Result<usize> {
         println!("{}", render_json(&source, &hits));
         return Ok(count);
     }
-    println!("索引：{}；命中 {} 条", source, count);
+    match &board {
+        Some(b) => println!("索引：{}；板：{}；命中 {} 条", source, b, count),
+        None => println!("索引：{}；命中 {} 条", source, count),
+    }
     for e in &hits {
-        println!("{} {}　{}　{}", e.name, e.version, e.source, e.hash);
+        let boards = match e.runnable_boards() {
+            Some(list) if list.is_empty() => "无".to_string(),
+            Some(list) => list.join("、"),
+            None => "未知".to_string(),
+        };
+        println!("{} {}　{}　{}　板：{}", e.name, e.version, e.source, e.hash, boards);
     }
     Ok(count)
 }
@@ -154,16 +191,27 @@ fn render_json(source: &str, hits: &[&pack_index::IndexEntry]) -> String {
             s.push(',');
         }
         s.push_str(&format!(
-            "{{\"名字\":\"{}\",\"版本\":\"{}\",\"来源\":\"{}\",\"校验\":\"{}\",\"文档\":\"{}\"}}",
+            "{{\"名字\":\"{}\",\"版本\":\"{}\",\"来源\":\"{}\",\"校验\":\"{}\",\"文档\":\"{}\",\"原生\":{},\"目标板\":{}}}",
             json_escape(&e.name),
             e.version,
             json_escape(&e.source),
             json_escape(&e.hash),
-            json_escape(e.doc.as_deref().unwrap_or(""))
+            json_escape(e.doc.as_deref().unwrap_or("")),
+            json_array(&e.native_mods),
+            json_array(&e.target_boards)
         ));
     }
     s.push_str("]}");
     s
+}
+
+fn json_array(items: &[String]) -> String {
+    let body = items
+        .iter()
+        .map(|s| format!("\"{}\"", json_escape(s)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{}]", body)
 }
 
 pub fn cmd_publish(args: &[String]) -> i32 {
@@ -320,32 +368,28 @@ fn do_publish(args: &[String]) -> Result<()> {
     std::fs::write(&final_zip, &bytes)
         .map_err(|e| e138(format!("写不了 {}：{}", final_zip.display(), e)))?;
 
-    // 读旧索引（存在才算），保留其它包的条目。
-    let mut rows: Vec<(String, Version, String, String, Option<String>)> = Vec::new();
+    // 读旧索引（存在才算），保留其它包的条目与每条原有字段。
+    let mut rows: Vec<pack_index::IndexEntry> = Vec::new();
     if index_path.is_file() {
         let text = read_index(&index_path)?;
         let idx = pack_index::parse_index(&text, None)?;
         for list in idx.by_name.values() {
             for e in list {
-                rows.push((
-                    e.name.clone(),
-                    e.version,
-                    e.source.clone(),
-                    e.hash.clone(),
-                    e.doc.clone(),
-                ));
+                rows.push(e.clone());
             }
         }
     }
-    rows.retain(|(n, v, _, _, _)| !(n == &m.name && *v == m.version));
-    rows.push((
-        m.name.clone(),
-        m.version,
-        relative_source(&index_dir, &final_zip),
-        hash.clone(),
-        Some(doc_rel),
-    ));
-    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    rows.retain(|e| !(e.name == m.name && e.version == m.version));
+    rows.push(pack_index::IndexEntry {
+        name: m.name.clone(),
+        version: m.version,
+        source: relative_source(&index_dir, &final_zip),
+        hash: hash.clone(),
+        doc: Some(doc_rel),
+        native_mods: m.native_mods.clone(),
+        target_boards: m.target_boards.clone(),
+    });
+    rows.sort_by(|a, b| a.name.cmp(&b.name).then(a.version.cmp(&b.version)));
     if let Some(parent) = index_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -370,6 +414,12 @@ fn do_publish(args: &[String]) -> Result<()> {
     println!("  归档：{}（{} B）", final_zip.display(), bytes.len());
     println!("  文档：{}", final_doc.display());
     println!("  校验：{}", hash);
+    if !m.native_mods.is_empty() {
+        println!("  原生：{}", m.native_mods.join("、"));
+    }
+    if !m.target_boards.is_empty() {
+        println!("  目标板：{}", m.target_boards.join("、"));
+    }
     println!("  索引：{}（共 {} 条）", index_path.display(), rows.len());
     if let Ok(dir_hash) = pack_resolve::dir_hash(&dir) {
         if dir_hash != hash {
@@ -417,23 +467,40 @@ fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn render_index(rows: &[(String, Version, String, String, Option<String>)]) -> String {
+fn render_index(rows: &[pack_index::IndexEntry]) -> String {
     let mut s = String::new();
     s.push_str("# 砾静态索引（`micc publish` 生成；手写同样支持）\n");
     s.push_str("索引版本 = 1\n\n[包]\n");
-    for (name, ver, source, hash, doc) in rows {
-        let doc_field = match doc {
-            Some(path) => format!(", 文档 = \"{}\"", esc(path)),
-            None => String::new(),
-        };
+    for e in rows {
+        let mut extra = String::new();
+        if let Some(path) = &e.doc {
+            extra.push_str(&format!(", 文档 = \"{}\"", esc(path)));
+        }
+        // LI079：原生模块与目标板只在声明过时才写，旧条目重写后保持原样。
+        if !e.native_mods.is_empty() {
+            extra.push_str(&format!(", 原生 = {}", arr_field(&e.native_mods)));
+        }
+        if !e.target_boards.is_empty() {
+            extra.push_str(&format!(", 目标板 = {}", arr_field(&e.target_boards)));
+        }
         s.push_str(&format!(
             "\"{}@{}\" = {{ 来源 = \"{}\", 校验 = \"{}\"{} }}\n",
-            esc(name),
-            ver,
-            esc(source),
-            esc(hash),
-            doc_field
+            esc(&e.name),
+            e.version,
+            esc(&e.source),
+            esc(&e.hash),
+            extra
         ));
     }
     s
+}
+
+/// 索引里的字符串数组：`["a", "b"]`。
+fn arr_field(items: &[String]) -> String {
+    let body = items
+        .iter()
+        .map(|s| format!("\"{}\"", esc(s)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{}]", body)
 }

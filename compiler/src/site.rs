@@ -204,7 +204,10 @@ const STYLE: &str = r#"
   td:nth-child(2) { white-space:nowrap; }
   td:nth-child(3) { word-break:break-all; }
   td.doc { white-space:nowrap; }
+  td.boards { white-space:nowrap; }
   .muted { color: var(--muted); }
+  .chip { padding:4px 12px; border:1px solid var(--line); border-radius:999px; background:var(--card); color:inherit; font:inherit; font-size:13px; cursor:pointer; }
+  .chip.on { border-color: var(--accent); color: var(--accent); }
   code { font-family: ui-monospace,Consolas,monospace; font-size:12.5px; color:var(--muted); word-break:break-all; }
   a { color: var(--accent); }
   pre { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; overflow:auto; }
@@ -245,19 +248,32 @@ fn render_index_page(
             e.source.to_lowercase()
         ));
         rows.push_str(&format!(
-            "      <tr data-search=\"{}\"><td><a href=\"{}\">{}</a></td><td>{}</td>\
-<td><a href=\"{}\">{}</a></td><td><code>{}</code></td><td class=\"doc\">{}</td></tr>\n",
+            "      <tr data-search=\"{}\" data-boards=\"{}\"><td><a href=\"{}\">{}</a></td><td>{}</td>\
+<td><a href=\"{}\">{}</a></td><td><code>{}</code></td><td class=\"doc\">{}</td><td class=\"boards\">{}</td></tr>\n",
             search,
+            boards_attr(e),
             page,
             name,
             e.version,
             link,
             esc(&e.source),
             esc(&e.hash),
-            doc
+            doc,
+            boards_cell(e)
         ));
     }
     let count = all.len();
+    let board_buttons = crate::native_spec::BOARDS
+        .iter()
+        .map(|b| {
+            format!(
+                "<button type=\"button\" class=\"chip\" data-board=\"{}\">{}</button>",
+                esc(b.id),
+                esc(b.name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n    ");
     let badge = if signed {
         format!("已验签（{}）", esc(identity))
     } else {
@@ -283,8 +299,13 @@ fn render_index_page(
     <span class="badge" id="count">共 {count} 条</span>
     <span class="badge">{badge}</span>
   </div>
+  <div class="bar" id="boards">
+    <span class="muted">按板筛选：</span>
+    <button type="button" class="chip on" data-board="">全部</button>
+    {board_buttons}
+  </div>
   <table>
-    <thead><tr><th>包名</th><th>版本</th><th>来源</th><th>校验</th><th>文档</th></tr></thead>
+    <thead><tr><th>包名</th><th>版本</th><th>来源</th><th>校验</th><th>文档</th><th>可运行板</th></tr></thead>
     <tbody id="rows">
 {rows}    </tbody>
   </table>
@@ -294,16 +315,30 @@ fn render_index_page(
   const q = document.getElementById('q');
   const rows = Array.from(document.querySelectorAll('#rows tr'));
   const count = document.getElementById('count');
-  q.addEventListener('input', () => {{
+  const chips = Array.from(document.querySelectorAll('#boards button'));
+  let cur = '';
+  function apply() {{
     const v = q.value.trim().toLowerCase();
     let shown = 0;
     for (const row of rows) {{
-      const hit = !v || row.dataset.search.includes(v);
+      const textHit = !v || row.dataset.search.includes(v);
+      // data-boards 为空 = 未声明（哪块板都不排除）；'-' = 声明了但一块都跑不了。
+      const b = row.dataset.boards || '';
+      const boardHit = !cur || b === '' || b.split(' ').includes(cur);
+      const hit = textHit && boardHit;
       row.style.display = hit ? '' : 'none';
       if (hit) shown++;
     }}
     count.textContent = '共 ' + shown + ' 条';
-  }});
+  }}
+  for (const chip of chips) {{
+    chip.addEventListener('click', () => {{
+      cur = chip.dataset.board;
+      for (const c of chips) c.classList.toggle('on', c === chip);
+      apply();
+    }});
+  }}
+  q.addEventListener('input', apply);
 </script>
 </body>
 </html>
@@ -312,10 +347,46 @@ fn render_index_page(
         count = count,
         badge = badge,
         rows = rows,
+        board_buttons = board_buttons,
         board_nav = board_nav,
         source = esc(source),
         now = esc(now)
     )
+}
+
+/* ---------------- LI079：可运行板 ---------------- */
+
+/// 条目能跑的板（id）；`None` = 条目没声明（旧索引），当作未知。
+fn boards_of(e: &IndexEntry) -> Option<Vec<String>> {
+    e.runnable_boards()
+        .map(|v| v.into_iter().map(|s| s.to_string()).collect())
+}
+
+/// 表格里的「可运行板」单元格。
+fn boards_cell(e: &IndexEntry) -> String {
+    match boards_of(e) {
+        None => "<span class=\"muted\">未声明</span>".to_string(),
+        Some(list) if list.is_empty() => "<span class=\"muted\">无</span>".to_string(),
+        Some(list) => esc(&list.join("、")),
+    }
+}
+
+/// 索引页每行的 `data-boards`：空格分隔的板 id；未声明留空（按板筛选时不排除）。
+fn boards_attr(e: &IndexEntry) -> String {
+    match boards_of(e) {
+        None => String::new(),
+        Some(list) if list.is_empty() => "-".to_string(),
+        Some(list) => list.join(" "),
+    }
+}
+
+fn json_array(items: &[String]) -> String {
+    let body = items
+        .iter()
+        .map(|s| format!("\"{}\"", json_str(s)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{}]", body)
 }
 
 /// 索引页上的「按板看能力」导航（LI077）。
@@ -431,12 +502,13 @@ fn render_pkg_page(
         };
         rows.push_str(&format!(
             "      <tr><td>{}</td><td><a href=\"{}\">{}</a></td>\
-<td><code>{}</code></td><td class=\"doc\">{}</td></tr>\n",
+<td><code>{}</code></td><td class=\"doc\">{}</td><td class=\"boards\">{}</td></tr>\n",
             e.version,
             link,
             esc(&e.source),
             esc(&e.hash),
-            doc
+            doc,
+            boards_cell(e)
         ));
     }
     let latest = entries
@@ -466,7 +538,7 @@ fn render_pkg_page(
   <p class="sub"><a href="../../index.html">← 返回索引</a>　共 {count} 个版本</p>
   <div class="bar"><span class="badge">{badge}</span></div>
   <table>
-    <thead><tr><th>版本</th><th>来源</th><th>校验</th><th>文档</th></tr></thead>
+    <thead><tr><th>版本</th><th>来源</th><th>校验</th><th>文档</th><th>可运行板</th></tr></thead>
     <tbody>
 {rows}    </tbody>
   </table>
@@ -512,7 +584,7 @@ fn render_json(
             s.push(',');
         }
         s.push_str(&format!(
-            "{{\"名字\":\"{}\",\"版本\":\"{}\",\"来源\":\"{}\",\"校验\":\"{}\",\"链接\":\"{}\",\"文档\":\"{}\",\"包页\":\"{}\"}}",
+            "{{\"名字\":\"{}\",\"版本\":\"{}\",\"来源\":\"{}\",\"校验\":\"{}\",\"链接\":\"{}\",\"文档\":\"{}\",\"包页\":\"{}\",\"原生\":{},\"目标板\":{},\"可运行板\":{}}}",
             json_str(&e.name),
             e.version,
             json_str(&e.source),
@@ -522,7 +594,13 @@ fn render_json(
                 Some(d) => rel_link(out_dir, base_dir, d),
                 None => String::new(),
             }),
-            json_str(pages.get(&e.name).map(|s| s.as_str()).unwrap_or(""))
+            json_str(pages.get(&e.name).map(|s| s.as_str()).unwrap_or("")),
+            json_array(&e.native_mods),
+            json_array(&e.target_boards),
+            match boards_of(e) {
+                Some(list) => json_array(&list),
+                None => "null".to_string(),
+            }
         ));
     }
     s.push_str("]}");

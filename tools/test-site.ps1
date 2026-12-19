@@ -35,14 +35,23 @@ foreach ($p in @(@{ n = "甲"; v = "1.0.0" }, @{ n = "甲"; v = "1.1.0" }, @{ n 
     & $micc publish --目录 $dir --仓库 $repo | Out-Null
     if ($LASTEXITCODE -ne 0) { throw ("publish 失败：" + $p.n + " " + $p.v) }
 }
+# LI079：一个只声明 c3 的包，用于站点按板筛选与包页可运行板。
+$dirC = Join-Path $sandbox "丙-1.0.0"
+New-Item -ItemType Directory -Force -Path $dirC | Out-Null
+$tomlC = "[包]`n名字 = ""丙""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n原生 = [""蓝牙""]`n目标板 = [""esp32c3""]`n"
+[IO.File]::WriteAllText((Join-Path $dirC "砾包.toml"), $tomlC, $enc)
+[IO.File]::WriteAllText((Join-Path $dirC "主.jsh"), "导入 蓝牙`n打印(1)`n", $enc)
+& $micc publish --目录 $dirC --仓库 $repo | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "publish 失败：丙 1.0.0" }
 $idx = Join-Path $repo "砾索引.toml"
-Check "夹具：索引里 3 条" ((Test-Path $idx) -and ((Get-Content $idx -Raw -Encoding UTF8) -match "甲@1\.1\.0")) ""
+Check "夹具：索引里 4 条（含按板声明的丙）" ((Test-Path $idx) -and ((Get-Content $idx -Raw -Encoding UTF8) -match "甲@1\.1\.0") -and
+    ((Get-Content $idx -Raw -Encoding UTF8) -match '目标板 = \["esp32c3"\]')) ""
 
 Write-Host "== micc site：生成"
 $site = Join-Path $sandbox "站"
 $out = (& $micc site --索引 $idx --出 $site 2>&1 | Out-String)
 $code = $LASTEXITCODE
-Check "退出码 0 且打印条目数" (($code -eq 0) -and ($out -match "3 条（2 个包）")) $out
+Check "退出码 0 且打印条目数" (($code -eq 0) -and ($out -match "4 条（3 个包）")) $out
 
 $indexHtml = Join-Path $site "index.html"
 $indexJson = Join-Path $site "index.json"
@@ -54,8 +63,8 @@ Check "产物：每包一页 pkg/甲/index.html 与 pkg/乙/index.html" `
 
 $data = $null
 try { $data = (Get-Content $indexJson -Raw -Encoding UTF8) | ConvertFrom-Json } catch { }
-Check "index.json：条数 3、未验签、字段齐全" `
-    (($null -ne $data) -and ($data.'条数' -eq 3) -and ($data.'已验签' -eq $false) -and
+Check "index.json：条数 4、未验签、字段齐全" `
+    (($null -ne $data) -and ($data.'条数' -eq 4) -and ($data.'已验签' -eq $false) -and
      (@($data.'包' | Where-Object { (-not $_.'名字') -or (-not $_.'版本') -or (-not $_.'链接') -or (-not $_.'包页') }).Count -eq 0)) `
     (Get-Content $indexJson -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
 
@@ -70,7 +79,21 @@ $html = Get-Content $indexHtml -Raw -Encoding UTF8
 Check "index.html：列出两个包并声明索引来源" `
     (($html -match "甲") -and ($html -match "乙") -and ($html -match "砾索引\.toml")) ""
 Check "index.html：静态搜索（data-search + 内联过滤脚本）" `
-    (($html -match 'data-search="[^"]*甲') -and ($html -match "addEventListener\('input'") -and ($html -match "共 3 条")) ""
+    (($html -match 'data-search="[^"]*甲') -and ($html -match "addEventListener\('input'") -and ($html -match "共 4 条")) ""
+
+# ---------- LI079：按板筛选 + 可运行板 ----------
+$bc = @($data.'包' | Where-Object { $_.'名字' -eq "丙" })
+$bs = @($data.'包' | Where-Object { $_.'名字' -eq "甲" })
+Check "index.json：丙 带 原生/目标板/可运行板" `
+    (($bc.Count -eq 1) -and ($bc[0].'原生' -contains "蓝牙") -and ($bc[0].'目标板' -contains "esp32c3") -and
+     (@($bc[0].'可运行板') -join ",") -eq "esp32c3") (Get-Content $indexJson -Raw -Encoding UTF8)
+Check "index.json：未声明的旧条目 可运行板 为 null" `
+    (($bs.Count -ge 1) -and ($null -eq $bs[0].'可运行板')) ""
+Check "index.html：每行 data-boards + 按板筛选按钮" `
+    (($html -match 'data-boards="esp32c3"') -and ($html -match 'data-boards=""') -and
+     ($html -match 'data-board="f103"') -and ($html -match "按板筛选")) ""
+$pkgC = Get-Content (Join-Path $site "pkg/丙/index.html") -Raw -Encoding UTF8
+Check "包页：显示可运行板（esp32c3）" ($pkgC -match "esp32c3") ""
 
 # ---------- LI077：每板一页 ----------
 $boardIds = @("host", "f103", "esp32c3")
@@ -149,5 +172,5 @@ if ($script:fail -ne 0) {
     Write-Host ("包站回归失败：" + $script:fail + " 项")
     exit 1
 }
-Write-Host "包站回归：18/18 通过（索引 → 包页 → 文档 → 搜索；教程六包；每板一页；无外链；不复制包内容）"
+Write-Host "包站回归：23/23 通过（索引 → 包页 → 文档 → 搜索；教程六包；每板一页；按板筛选；无外链；不复制包内容）"
 exit 0

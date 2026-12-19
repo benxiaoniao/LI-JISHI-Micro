@@ -1751,6 +1751,69 @@ JSON = { 路径 = "$jsonPath", 版本 = "^0.1.0" }
     Check "search --json：无命中仍是合法 JSON（退出码 1）" `
         (($noneCode -eq 1) -and ($null -ne $noneData) -and ($noneData.'条数' -eq 0)) $none
 
+    # ---------- 27b. LI079：索引记原生/目标板 + search --板 ----------
+    $bRoot = Join-Path $sandbox "按板索引"
+    $bRepo = Join-Path $bRoot "repo"
+    New-Item -ItemType Directory -Path $bRepo -Force | Out-Null
+    New-Pkg (Join-Path $bRoot "灯") `
+        "[包]`n名字 = ""灯""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n原生 = [""引脚""]`n" `
+        "导入 引脚`n打印(1)`n"
+    New-Pkg (Join-Path $bRoot "蓝牙包") `
+        "[包]`n名字 = ""蓝牙包""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n原生 = [""蓝牙""]`n目标板 = [""esp32c3""]`n" `
+        "导入 蓝牙`n打印(1)`n"
+    New-Pkg (Join-Path $bRoot "通用") `
+        "[包]`n名字 = ""通用""`n版本 = ""1.0.0""`n入口 = ""主.jsh""`n" `
+        "打印(1)`n"
+    $bo = ""
+    foreach ($n in @("灯", "蓝牙包", "通用")) {
+        $bo += (& $micc publish --目录 (Join-Path $bRoot $n) --仓库 $bRepo 2>&1 | Out-String)
+    }
+    $bIdx = Join-Path $bRepo "砾索引.toml"
+    $bText = [IO.File]::ReadAllText($bIdx, [Text.Encoding]::UTF8)
+    Check "publish：索引条目写入 原生/目标板" `
+        (($LASTEXITCODE -eq 0) -and $bText.Contains('原生 = ["引脚"]') -and
+         $bText.Contains('原生 = ["蓝牙"]') -and $bText.Contains('目标板 = ["esp32c3"]')) $bo
+
+    $o = (& $micc search --索引 $bIdx 2>&1 | Out-String)
+    Check "search：文本输出带可运行板（未知写「板：未知」）" `
+        (($o -match "板：host、f103、esp32c3") -and ($o -match "板：esp32c3") -and ($o -match "板：未知")) $o
+
+    $o = (& $micc search --板 f103 --索引 $bIdx 2>&1 | Out-String)
+    Check "search --板 f103：只留能在 f103 跑的包" `
+        (($o -match "灯 1\.0\.0") -and ($o -notmatch "蓝牙包") -and ($o -match "通用")) $o
+    $o = (& $micc search --板 esp32c3 --索引 $bIdx 2>&1 | Out-String)
+    Check "search --板 esp32c3：三块包的适配都列出来" `
+        (($o -match "灯 1\.0\.0") -and ($o -match "蓝牙包 1\.0\.0") -and ($o -match "通用 1\.0\.0")) $o
+    $o = (& $micc search --板 host --索引 $bIdx 2>&1 | Out-String)
+    Check "search --板 host：蓝牙包（仅 c3）被排除" `
+        (($o -match "灯 1\.0\.0") -and ($o -notmatch "蓝牙包")) $o
+    $o = (& $micc search --板 gd32 --索引 $bIdx 2>&1 | Out-String)
+    Check-Error "search --板：未知板 → E125" @{ code = $LASTEXITCODE; out = $o } "E125" "esp32c3"
+
+    $bJson = (& $micc search --json --板 f103 --索引 $bIdx 2>&1 | Out-String)
+    $bData = $null
+    try { $bData = $bJson | ConvertFrom-Json } catch { }
+    $blue = @($bData.'包' | Where-Object { $_.'名字' -eq "蓝牙包" })
+    Check "search --json：带 原生/目标板 数组，按板过滤后无蓝牙包" `
+        (($null -ne $bData) -and ($bData.'条数' -eq 2) -and ($blue.Count -eq 0) -and
+         (@($bData.'包' | Where-Object { $_.'名字' -eq "灯" })[0].'原生' -contains "引脚")) $bJson
+
+    # 旧索引：没有 原生/目标板 的条目按未知处理（不报错、不被 --板 误杀），重写时字段保持原样
+    $oldRepo = Join-Path $bRoot "旧仓库"
+    New-Item -ItemType Directory -Path $oldRepo -Force | Out-Null
+    $oldIdx = Join-Path $oldRepo "砾索引.toml"
+    $oldText = "索引版本 = 1`n`n[包]`n""旧包@0.0.1"" = { 来源 = ""旧包.zip"", 校验 = ""fnv1a64:0000000000000000"" }`n"
+    [IO.File]::WriteAllText($oldIdx, $oldText, (New-Object System.Text.UTF8Encoding($false)))
+    $o = (& $micc search --板 f103 --索引 $oldIdx 2>&1 | Out-String)
+    Check "旧索引：缺字段的条目按未知处理，--板 不误杀" `
+        (($LASTEXITCODE -eq 0) -and ($o -match "旧包 0\.0\.1") -and ($o -match "板：未知")) $o
+    $o = (& $micc publish --目录 (Join-Path $bRoot "灯") --仓库 $oldRepo 2>&1 | Out-String)
+    $oldAfter = [IO.File]::ReadAllText($oldIdx, [Text.Encoding]::UTF8)
+    Check "旧索引：重写后旧条目字段不变、新条目带 原生" `
+        (($LASTEXITCODE -eq 0) -and $oldAfter.Contains('"旧包@0.0.1" = { 来源 = "旧包.zip", 校验 = "fnv1a64:0000000000000000" }') -and
+         $oldAfter.Contains('原生 = ["引脚"]')) $o
+
+
     $siteOut = Join-Path $siteRoot "站"
     $siteJsonPath = Join-Path $siteOut "index.json"
     $siteHtmlPath = Join-Path $siteOut "index.html"

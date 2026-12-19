@@ -26,6 +26,10 @@ pub struct IndexEntry {
     pub hash: String,
     /// 可选：相对索引目录的文档路径（`micc publish` 生成的 HTML）。
     pub doc: Option<String>,
+    /// LI079：包声明用到的原生模块（`砾包.toml` 的 `原生`）；旧索引没有这项 = 未知。
+    pub native_mods: Vec<String>,
+    /// LI079：包声明能跑的板（`砾包.toml` 的 `目标板`）；旧索引没有这项 = 未知。
+    pub target_boards: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -294,11 +298,37 @@ pub fn parse_index(text: &str, base_dir: Option<PathBuf>) -> Result<Index> {
         let mut source = String::new();
         let mut hash = String::new();
         let mut doc: Option<String> = None;
+        let mut native_mods: Vec<String> = Vec::new();
+        let mut target_boards: Vec<String> = Vec::new();
         for (k, v) in fields {
             match k.as_str() {
-                "来源" => source = v,
-                "校验" => hash = v,
-                "文档" => doc = Some(v),
+                "来源" => source = field_str(line_no, &key, &k, v)?,
+                "校验" => hash = field_str(line_no, &key, &k, v)?,
+                "文档" => doc = Some(field_str(line_no, &key, &k, v)?),
+                "原生" => native_mods = field_arr(line_no, &key, &k, v)?,
+                "目标板" => {
+                    let list = field_arr(line_no, &key, &k, v)?;
+                    for b in &list {
+                        if crate::native_spec::board_name(b).is_none() {
+                            return Err(idx_err(
+                                line_no,
+                                format!(
+                                    "条目「{}」的目标板「{}」不是已知板；可用：{}",
+                                    key,
+                                    b,
+                                    crate::native_spec::board_ids()
+                                ),
+                            ));
+                        }
+                        if target_boards.contains(b) {
+                            return Err(idx_err(
+                                line_no,
+                                format!("条目「{}」的目标板「{}」重复", key, b),
+                            ));
+                        }
+                        target_boards.push(b.clone());
+                    }
+                }
                 other => {
                     return Err(idx_err(
                         line_no,
@@ -341,6 +371,8 @@ pub fn parse_index(text: &str, base_dir: Option<PathBuf>) -> Result<Index> {
             source,
             hash,
             doc,
+            native_mods,
+            target_boards,
         });
     }
 
@@ -371,10 +403,80 @@ fn valid_hash(hash: &str) -> bool {
     }
 }
 
-fn as_table(v: Val) -> Option<Vec<(String, String)>> {
+fn as_table(v: Val) -> Option<Vec<(String, Val)>> {
     match v {
         Val::Table(t) => Some(t),
         _ => None,
+    }
+}
+
+/// 条目里的字符串字段；写成数组时报 E132 并点名字段。
+fn field_str(line: usize, entry: &str, field: &str, v: Val) -> Result<String> {
+    v.as_str().ok_or_else(|| {
+        idx_err(
+            line,
+            format!("条目「{}」的 {} 要写字符串", entry, field),
+        )
+    })
+}
+
+/// 条目里的数组字段（`原生` / `目标板`）；空字符串不要，避免写出「看起来声明了其实没声明」。
+fn field_arr(line: usize, entry: &str, field: &str, v: Val) -> Result<Vec<String>> {
+    match v {
+        Val::Arr(a) => {
+            for s in &a {
+                if s.trim().is_empty() {
+                    return Err(idx_err(
+                        line,
+                        format!("条目「{}」的 {} 里有空字符串", entry, field),
+                    ));
+                }
+            }
+            Ok(a)
+        }
+        _ => Err(idx_err(
+            line,
+            format!(
+                "条目「{}」的 {} 要写字符串数组，例如 [\"a\", \"b\"]",
+                entry, field
+            ),
+        )),
+    }
+}
+
+impl IndexEntry {
+    /// LI079：`search --板` 与包站共用的「可运行板」判定。
+    ///
+    /// - 声明了 `目标板`：该板必须在声明里；
+    /// - `原生` 里能在本机规格里查到的模块：都必须支持该板；
+    /// - 查不到的模块名（第三方原生模块）算「未知」，不因此排除；
+    /// - 两项都空 = 未知（旧索引条目），返回 `None`，由调用方决定怎么展示。
+    pub fn runnable_boards(&self) -> Option<Vec<&'static str>> {
+        if self.native_mods.is_empty() && self.target_boards.is_empty() {
+            return None;
+        }
+        let known: Vec<&str> = self
+            .native_mods
+            .iter()
+            .filter(|m| crate::native_spec::module(m).is_some())
+            .map(|m| m.as_str())
+            .collect();
+        Some(
+            crate::native_spec::BOARDS
+                .iter()
+                .filter(|b| {
+                    if !self.target_boards.is_empty()
+                        && !self.target_boards.iter().any(|t| t == b.id)
+                    {
+                        return false;
+                    }
+                    known
+                        .iter()
+                        .all(|m| crate::native_spec::module_supported_on(m, b.id))
+                })
+                .map(|b| b.id)
+                .collect(),
+        )
     }
 }
 

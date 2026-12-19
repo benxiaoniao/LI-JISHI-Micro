@@ -217,7 +217,8 @@ pub(crate) enum Val {
     Str(String),
     Int(i64),
     Arr(Vec<String>),
-    Table(Vec<(String, String)>),
+    /// 内联表的字段值也可能是数组（LI079：索引条目里的 `原生 = [...]`）。
+    Table(Vec<(String, Val)>),
 }
 
 fn parse_value(s: &str) -> Option<Val> {
@@ -272,6 +273,9 @@ fn parse_value(s: &str) -> Option<Val> {
         let mut out = Vec::new();
         let mut buf = String::new();
         let mut quote: Option<char> = None;
+        // 内联表里允许数组值（LI079：索引条目的 `原生 = [...]`），
+        // 所以只把「深度 0」的逗号当字段分隔符。
+        let mut depth: i32 = 0;
         for ch in body.chars() {
             match quote {
                 Some(q) => {
@@ -284,9 +288,15 @@ fn parse_value(s: &str) -> Option<Val> {
                     if ch == '"' || ch == '\'' {
                         quote = Some(ch);
                         buf.push(ch);
-                    } else if ch == ',' {
+                    } else if ch == '[' || ch == '{' {
+                        depth += 1;
+                        buf.push(ch);
+                    } else if ch == ']' || ch == '}' {
+                        depth -= 1;
+                        buf.push(ch);
+                    } else if ch == ',' && depth == 0 {
                         let (k, v) = parse_field(&buf)?;
-                        out.push((k, v.as_str()?));
+                        out.push((k, v));
                         buf.clear();
                     } else {
                         buf.push(ch);
@@ -296,7 +306,7 @@ fn parse_value(s: &str) -> Option<Val> {
         }
         if !buf.trim().is_empty() {
             let (k, v) = parse_field(&buf)?;
-            out.push((k, v.as_str()?));
+            out.push((k, v));
         }
         return Some(Val::Table(out));
     }
@@ -481,6 +491,13 @@ pub fn parse_manifest(path: &Path, text: &str) -> Result<Manifest> {
                 let mut dep_path: Option<String> = None;
                 let mut dep_ver: Option<Constraint> = None;
                 for (k, v) in fields {
+                    let Some(v) = v.as_str() else {
+                        return Err(err(
+                            path,
+                            line_no,
+                            format!("依赖「{}」的字段「{}」要写字符串", key, k),
+                        ));
+                    };
                     match k.as_str() {
                         "路径" => dep_path = Some(v),
                         "版本" => {
@@ -599,7 +616,7 @@ fn as_array(path: &Path, line_no: usize, key: &str, v: Val) -> Result<Vec<String
     }
 }
 
-fn as_table(v: Val) -> Option<Vec<(String, String)>> {
+fn as_table(v: Val) -> Option<Vec<(String, Val)>> {
     match v {
         Val::Table(t) => Some(t),
         _ => None,
@@ -670,6 +687,9 @@ fn parse_lock(path: &Path, text: &str) -> Result<Vec<LockEntry>> {
         let mut source = String::new();
         let mut hash = String::new();
         for (k, v) in fields {
+            let Some(v) = v.as_str() else {
+                return Err(err(path, line_no, format!("锁里的字段「{}」要写字符串", k)));
+            };
             match k.as_str() {
                 "版本" => {
                     version = Some(Version::parse(&v).ok_or_else(|| {
